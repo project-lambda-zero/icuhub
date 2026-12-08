@@ -14,18 +14,22 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from icuhub.core.audit import append as audit_append
+from icuhub.core.connections import connection_execution_caller, execution_caller, get_connection
 from icuhub.core.credentials import EncryptedBlob
 from icuhub.core.queue import DuplicateActiveJob, enqueue
+from icuhub.core.retention import is_raw_batch_expired
 from icuhub.core.services import get_services
 from icuhub.kit.errors import WebhookRejected
 from icuhub.kit.types import WebhookDelivery
 from icuhub.storage.db import session_scope
-from icuhub.storage.models import Connection, RawBatch, WebhookEndpoint
+from icuhub.storage.models import RawBatch, WebhookEndpoint
 from icuhub.storage.models import Target as TargetRow
 from icuhub.storage.models import WebhookDelivery as DeliveryRow
 from icuhub.storage.system import lookup_webhook_endpoint
 
 __all__ = ["JOB_HANDLERS", "Receipt", "create_endpoint", "receive", "rotate_endpoint", "run_webhook_job"]
+
+_WEBHOOK_SECRET_FIELD = "webhook.secret"
 
 
 @dataclass(frozen=True)
@@ -44,11 +48,19 @@ async def create_endpoint(
 ) -> tuple[str, str]:
     """Create a random ingress endpoint; the plaintext secret is returned only here."""
     services = get_services()
-    connection = await session.get(Connection, connection_id)
-    if connection is None or connection.tenant_id != caller.tenant_id:
-        raise WebhookRejected("connection not found")
+    connection = await get_connection(session, caller, connection_id)
     plaintext = secret or pysecrets.token_urlsafe(32)
-    ref = await services.broker.store(caller.tenant_id, f"webhook.{connection.slug}", plaintext.encode(), session=session)
+    if connection.owner_user_id is None:
+        raise WebhookRejected("personal connection owner is required")
+    ref = await services.broker.store(
+        caller.tenant_id,
+        f"webhook.{connection.slug}",
+        plaintext.encode(),
+        owner_user_id=connection.owner_user_id,
+        connection_id=connection.id,
+        field_name=_WEBHOOK_SECRET_FIELD,
+        session=session,
+    )
     endpoint = WebhookEndpoint(
         id=pysecrets.token_urlsafe(32),
         tenant_id=caller.tenant_id,
@@ -68,8 +80,19 @@ async def rotate_endpoint(
     endpoint = await session.get(WebhookEndpoint, endpoint_id)
     if endpoint is None or endpoint.tenant_id != caller.tenant_id:
         raise WebhookRejected("endpoint not found")
+    connection = await get_connection(session, caller, endpoint.connection_id)
     plaintext = secret or pysecrets.token_urlsafe(32)
-    ref = await services.broker.store(caller.tenant_id, f"webhook.{endpoint_id}", plaintext.encode(), session=session)
+    if connection.owner_user_id is None:
+        raise WebhookRejected("personal connection owner is required")
+    ref = await services.broker.store(
+        caller.tenant_id,
+        f"webhook.{endpoint_id}",
+        plaintext.encode(),
+        owner_user_id=connection.owner_user_id,
+        connection_id=connection.id,
+        field_name=_WEBHOOK_SECRET_FIELD,
+        session=session,
+    )
     endpoint.previous_secret_ref = endpoint.secret_ref
     endpoint.previous_valid_until = _now() + timedelta(seconds=services.settings.webhook_rotation_window_s)
     endpoint.secret_ref = ref.ref
@@ -86,12 +109,34 @@ async def receive(endpoint_id: str, headers: dict[str, str], body: bytes) -> Rec
     endpoint = await lookup_webhook_endpoint(endpoint_id)
     if endpoint is None or endpoint.disabled_at is not None:
         return Receipt(status_code=404, detail="unknown endpoint")
-    async with session_scope(endpoint.tenant_id) as session:
-        connector = await services.runtime.open(session, endpoint.tenant_id, endpoint.connection_id)
+    caller = execution_caller(
+        {"tenant_id": str(endpoint.tenant_id), "user_id": str(endpoint.owner_user_id)}, caller_id="webhook-ingress"
+    )
+    async with session_scope(endpoint.tenant_id, user_id=endpoint.owner_user_id) as session:
+        connection = await get_connection(session, caller, endpoint.connection_id)
+        connector = await services.runtime.open(session, caller, endpoint.connection_id)
         now = _now()
-        secrets: list[bytes] = [await services.broker.resolve(endpoint.tenant_id, _ref(endpoint.secret_ref), session=session)]
+        secrets: list[bytes] = [
+            await services.broker.resolve(
+                endpoint.tenant_id,
+                _ref(endpoint.secret_ref),
+                owner_user_id=endpoint.owner_user_id,
+                connection_id=endpoint.connection_id,
+                field_name=_WEBHOOK_SECRET_FIELD,
+                session=session,
+            )
+        ]
         if endpoint.previous_secret_ref and endpoint.previous_valid_until and endpoint.previous_valid_until > now:
-            secrets.append(await services.broker.resolve(endpoint.tenant_id, _ref(endpoint.previous_secret_ref), session=session))
+            secrets.append(
+                await services.broker.resolve(
+                    endpoint.tenant_id,
+                    _ref(endpoint.previous_secret_ref),
+                    owner_user_id=endpoint.owner_user_id,
+                    connection_id=endpoint.connection_id,
+                    field_name=_WEBHOOK_SECRET_FIELD,
+                    session=session,
+                )
+            )
         delivery = WebhookDelivery(headers=headers, body=body, received_at=now)
         verified = None
         last_error: WebhookRejected | None = None
@@ -133,7 +178,7 @@ async def receive(endpoint_id: str, headers: dict[str, str], body: bytes) -> Rec
         raw = await _store_raw(
             session,
             endpoint.tenant_id,
-            await session.get(Connection, endpoint.connection_id),
+            connection,
             origin="webhook",
             stream=verified.event_type or "webhook",
             payload=body,
@@ -143,6 +188,7 @@ async def receive(endpoint_id: str, headers: dict[str, str], body: bytes) -> Rec
         )
         row = DeliveryRow(
             tenant_id=endpoint.tenant_id,
+            owner_user_id=endpoint.owner_user_id,
             connection_id=endpoint.connection_id,
             endpoint_id=endpoint_id,
             vendor_delivery_id=vendor_id,
@@ -162,6 +208,7 @@ async def receive(endpoint_id: str, headers: dict[str, str], body: bytes) -> Rec
             {
                 "delivery_id": str(row.id),
                 "tenant_id": str(endpoint.tenant_id),
+                "user_id": str(endpoint.owner_user_id),
                 "headers": {
                     k: v
                     for k, v in headers.items()
@@ -183,23 +230,25 @@ def _ref(value: str) -> Any:
 async def run_webhook_job(payload: dict[str, Any], lease: Any = None) -> dict[str, Any]:
     """Worker handler for the ``webhook`` job kind."""
     services = get_services()
-    tenant_id = uuid.UUID(payload["tenant_id"])
-    async with session_scope(tenant_id) as session:
+    caller = execution_caller(payload, caller_id="webhook-worker")
+    tenant_id = caller.tenant_id
+    async with session_scope(tenant_id, user_id=caller.user_id) as session:
         row = await session.get(DeliveryRow, uuid.UUID(payload["delivery_id"]))
-        if row is None or row.status == "processed":
+        if row is None or row.status == "processed" or row.owner_user_id != caller.user_id:
             return {"skipped": True}
+        connection = await get_connection(session, caller, row.connection_id)
         raw = await session.get(RawBatch, row.raw_batch_id)
-        if raw is None:
+        if raw is None or is_raw_batch_expired(raw):
             row.status = "failed"
-            row.error = "RawBatchMissing"
+            row.error = "RawBatchMissing" if raw is None else "RawBatchExpired"
+            row.processed_at = _now()
             return {"status": "failed"}
         data = await services.broker.decrypt_blob(
             tenant_id,
             raw.id,
             EncryptedBlob(kek_id=raw.kek_id, dek_wrapped=raw.dek_wrapped, nonce=raw.nonce, ciphertext=raw.payload_enc),
         )
-        connection = await session.get(Connection, row.connection_id)
-        connector = await services.runtime.open(session, tenant_id, connection.id)
+        connector = await services.runtime.open(session, caller, connection.id)
         delivery = WebhookDelivery(headers=payload.get("headers", {}), body=data, received_at=row.received_at)
         specs = [
             spec
@@ -210,7 +259,6 @@ async def run_webhook_job(payload: dict[str, Any], lease: Any = None) -> dict[st
             row.status = "ignored"
             row.processed_at = _now()
             return {"status": "ignored"}
-        from icuhub.core.auth_types import Caller  # noqa: PLC0415
         from icuhub.core.sync import commit_batch, trigger_sync  # noqa: PLC0415
 
         try:
@@ -239,7 +287,7 @@ async def run_webhook_job(payload: dict[str, Any], lease: Any = None) -> dict[st
                         try:
                             await trigger_sync(
                                 session,
-                                Caller(id="webhook-reconcile", tenant_id=tenant_id, roles=frozenset({"system"})),
+                                connection_execution_caller(connection, caller_id="webhook-reconcile"),
                                 connection.id,
                                 record.stream,
                                 target_id=target_id,

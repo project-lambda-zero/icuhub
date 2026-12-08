@@ -30,6 +30,7 @@ from icuhub.storage.models import Credential
 __all__ = [
     "CredentialBroker",
     "broker_from_settings",
+    "kek_from_settings",
     "CredentialDecryptionError",
     "CredentialError",
     "CredentialNotFound",
@@ -107,6 +108,34 @@ def _require_dek(dek: bytes) -> None:
 def _associated_data(field: bytes, tenant_id: uuid.UUID, object_id: uuid.UUID, kek_id: str) -> bytes:
     parts = (b"icuhub", b"1", field, tenant_id.bytes, object_id.bytes, kek_id.encode("utf-8"))
     return b"".join(len(part).to_bytes(4, "big") + part for part in parts)
+
+
+def _credential_associated_data(
+    tenant_id: uuid.UUID,
+    owner_user_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    field_name: str,
+    credential_id: uuid.UUID,
+    kek_id: str,
+) -> bytes:
+    """Version 2 AAD binds both key wrapping and payload encryption to the personal field."""
+    parts = (
+        b"icuhub",
+        b"2",
+        _CREDENTIAL_FIELD,
+        tenant_id.bytes,
+        owner_user_id.bytes,
+        connection_id.bytes,
+        field_name.encode("utf-8"),
+        credential_id.bytes,
+        kek_id.encode("utf-8"),
+    )
+    return b"".join(len(part).to_bytes(4, "big") + part for part in parts)
+
+
+def _legacy_credential_associated_data(tenant_id: uuid.UUID, credential_id: uuid.UUID, kek_id: str) -> bytes:
+    """Version 1 AAD is used only by the explicit staged migration rewrap."""
+    return _associated_data(_CREDENTIAL_FIELD, tenant_id, credential_id, kek_id)
 
 
 def _decrypt_aes(dek: bytes, nonce: bytes, ciphertext: bytes, aad: bytes) -> bytes:
@@ -324,21 +353,30 @@ class CredentialBroker:
         return SecretRef(ref=f"cred:{credential_id}")
 
     async def store(
-        self, tenant_id: uuid.UUID, name: str, secret: bytes, *, session: AsyncSession | None = None
+        self,
+        tenant_id: uuid.UUID,
+        name: str,
+        secret: bytes,
+        *,
+        owner_user_id: uuid.UUID,
+        connection_id: uuid.UUID,
+        field_name: str,
+        session: AsyncSession | None = None,
     ) -> SecretRef:
-        """Encrypt and persist a new secret, returning its opaque reference.
+        """Encrypt and bind a new secret to one personal connection field.
 
-        When ``session`` is given the insert joins the caller's transaction (required
-        when the tenant row itself is still uncommitted); otherwise a new tenant-scoped
-        transaction is opened.
+        Supplying ``session`` joins the caller's transaction, including the transaction that
+        created the connection. Without it, a new owner-and-tenant-bound transaction is opened.
         """
         if not name.strip() or len(name) > 200:
             raise ValueError("Credential name must contain between 1 and 200 characters")
+        if not field_name.strip() or len(field_name) > 200:
+            raise ValueError("Credential field must contain between 1 and 200 characters")
         if not isinstance(secret, bytes):
             raise TypeError("Credential secrets must be bytes")
         credential_id = uuid.uuid4()
         kek_id = self._kek.kek_id(tenant_id)
-        aad = _associated_data(_CREDENTIAL_FIELD, tenant_id, credential_id, kek_id)
+        aad = _credential_associated_data(tenant_id, owner_user_id, connection_id, field_name, credential_id, kek_id)
         dek = os.urandom(_DEK_BYTES)
         wrapped_dek = await self._kek.wrap(dek, tenant_id=tenant_id, aad=aad)
         nonce = os.urandom(_NONCE_BYTES)
@@ -346,6 +384,11 @@ class CredentialBroker:
         credential = Credential(
             id=credential_id,
             tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            connection_id=connection_id,
+            field_name=field_name,
+            quarantine_reason=None,
+            aad_version=2,
             name=name,
             kek_id=kek_id,
             dek_wrapped=wrapped_dek,
@@ -357,48 +400,88 @@ class CredentialBroker:
             session.add(credential)
             await session.flush()
         else:
-            async with session_scope(tenant_id, engine=self._engine) as owned:
+            async with session_scope(tenant_id, user_id=owner_user_id, engine=self._engine) as owned:
                 owned.add(credential)
         return self._reference(credential_id)
 
-    async def resolve(self, tenant_id: uuid.UUID, ref: SecretRef, *, session: AsyncSession | None = None) -> bytes:
-        """Resolve a secret only when its reference belongs to the tenant."""
+    async def resolve(
+        self,
+        tenant_id: uuid.UUID,
+        ref: SecretRef,
+        *,
+        owner_user_id: uuid.UUID,
+        connection_id: uuid.UUID,
+        field_name: str | None,
+        session: AsyncSession | None = None,
+    ) -> bytes:
+        """Resolve a credential bound to the requested owner and connection.
+
+        Declared connection secrets pass ``field_name`` to enforce their configured binding.
+        Action-scoped secrets omit it and use the field bound when the credential was stored.
+        """
         credential_id = self._credential_id(ref)
+        predicates = [
+            Credential.tenant_id == tenant_id,
+            Credential.owner_user_id == owner_user_id,
+            Credential.connection_id == connection_id,
+            Credential.quarantine_reason.is_(None),
+            Credential.aad_version == 2,
+        ]
+        if field_name is not None:
+            predicates.append(Credential.field_name == field_name)
         if session is not None:
-            credential = await session.get(Credential, credential_id)
-            if credential is None or credential.tenant_id != tenant_id:
-                raise CredentialNotFound("Credential not found")
+            result = await session.execute(select(Credential).where(Credential.id == credential_id, *predicates))
+            credential = result.scalar_one_or_none()
         else:
-            async with session_scope(tenant_id, engine=self._engine) as owned:
-                result = await owned.execute(
-                    select(Credential).where(Credential.id == credential_id, Credential.tenant_id == tenant_id)
-                )
+            async with session_scope(tenant_id, user_id=owner_user_id, engine=self._engine) as owned:
+                result = await owned.execute(select(Credential).where(Credential.id == credential_id, *predicates))
                 credential = result.scalar_one_or_none()
-                if credential is None:
-                    raise CredentialNotFound("Credential not found")
+        if credential is None:
+            raise CredentialNotFound("Credential not found")
         kek_id = credential.kek_id
         wrapped_dek = credential.dek_wrapped
         nonce = credential.nonce
         ciphertext = credential.ciphertext
-        aad = _associated_data(_CREDENTIAL_FIELD, tenant_id, credential_id, kek_id)
+        aad = _credential_associated_data(
+            tenant_id, owner_user_id, connection_id, credential.field_name, credential_id, kek_id
+        )
         dek = await self._kek.unwrap(wrapped_dek, tenant_id=tenant_id, kek_id=kek_id, aad=aad)
         return _decrypt_aes(dek, nonce, ciphertext, aad)
 
-    async def rotate(self, tenant_id: uuid.UUID, ref: SecretRef, secret: bytes) -> SecretRef:
-        """Replace a secret under the same reference with a fresh data key and nonce."""
+    async def rotate(
+        self,
+        tenant_id: uuid.UUID,
+        ref: SecretRef,
+        secret: bytes,
+        *,
+        owner_user_id: uuid.UUID,
+        connection_id: uuid.UUID,
+        field_name: str,
+        session: AsyncSession | None = None,
+    ) -> SecretRef:
+        """Replace a bound secret under the same reference with a fresh data key and nonce."""
         if not isinstance(secret, bytes):
             raise TypeError("Credential secrets must be bytes")
         credential_id = self._credential_id(ref)
         kek_id = self._kek.kek_id(tenant_id)
-        aad = _associated_data(_CREDENTIAL_FIELD, tenant_id, credential_id, kek_id)
+        aad = _credential_associated_data(tenant_id, owner_user_id, connection_id, field_name, credential_id, kek_id)
         dek = os.urandom(_DEK_BYTES)
         wrapped_dek = await self._kek.wrap(dek, tenant_id=tenant_id, aad=aad)
         nonce = os.urandom(_NONCE_BYTES)
         ciphertext = AESGCM(dek).encrypt(nonce, secret, aad)
-        async with session_scope(tenant_id, engine=self._engine) as session:
-            result = await session.execute(
+
+        async def rotate_in(current: AsyncSession) -> None:
+            result = await current.execute(
                 select(Credential)
-                .where(Credential.id == credential_id, Credential.tenant_id == tenant_id)
+                .where(
+                    Credential.id == credential_id,
+                    Credential.tenant_id == tenant_id,
+                    Credential.owner_user_id == owner_user_id,
+                    Credential.connection_id == connection_id,
+                    Credential.field_name == field_name,
+                    Credential.quarantine_reason.is_(None),
+                    Credential.aad_version == 2,
+                )
                 .with_for_update()
             )
             credential = result.scalar_one_or_none()
@@ -409,6 +492,12 @@ class CredentialBroker:
             credential.nonce = nonce
             credential.ciphertext = ciphertext
             credential.rotated_at = datetime.now(UTC)
+
+        if session is not None:
+            await rotate_in(session)
+        else:
+            async with session_scope(tenant_id, user_id=owner_user_id, engine=self._engine) as owned:
+                await rotate_in(owned)
         return self._reference(credential_id)
 
     async def encrypt_blob(self, tenant_id: uuid.UUID, object_id: uuid.UUID, payload: bytes) -> EncryptedBlob:
@@ -448,22 +537,20 @@ class CredentialBroker:
         return payload
 
 
-def broker_from_settings(settings: Any, *, engine: AsyncEngine | None = None) -> CredentialBroker:
-    """Build the credential broker from process settings (ADR-0006).
-
-    ``file`` is the development provider and requires ``kek_file_path``; ``openbao``
-    requires ``openbao_url``, ``openbao_token_file``, and uses ``openbao_transit_key``
-    as an optional key-name template override.
-    """
+def kek_from_settings(settings: Any) -> KekProvider:
+    """Build the configured key-encryption provider for runtime or an explicit migration rewrap."""
     if settings.kek_provider == "file":
         if settings.kek_file_path is None:
             raise KekConfigurationError("ICUHUB_KEK_FILE_PATH is required for the file KEK provider")
-        kek: KekProvider = FileKek(settings.kek_file_path)
-    else:
-        if not settings.openbao_url or not settings.openbao_token_file:
-            raise KekConfigurationError("OpenBao provider needs ICUHUB_OPENBAO_URL and ICUHUB_OPENBAO_TOKEN_FILE")
-        kwargs: dict[str, Any] = {}
-        if settings.openbao_transit_key:
-            kwargs["key_name_template"] = settings.openbao_transit_key
-        kek = OpenBaoTransitKek(settings.openbao_url, settings.openbao_token_file, **kwargs)
-    return CredentialBroker(kek, engine=engine)
+        return FileKek(settings.kek_file_path)
+    if not settings.openbao_url or not settings.openbao_token_file:
+        raise KekConfigurationError("OpenBao provider needs ICUHUB_OPENBAO_URL and ICUHUB_OPENBAO_TOKEN_FILE")
+    kwargs: dict[str, Any] = {}
+    if settings.openbao_transit_key:
+        kwargs["key_name_template"] = settings.openbao_transit_key
+    return OpenBaoTransitKek(settings.openbao_url, settings.openbao_token_file, **kwargs)
+
+
+def broker_from_settings(settings: Any, *, engine: AsyncEngine | None = None) -> CredentialBroker:
+    """Build the credential broker from process settings (ADR-0006)."""
+    return CredentialBroker(kek_from_settings(settings), engine=engine)

@@ -67,18 +67,26 @@ def _factory(engine: AsyncEngine | None) -> async_sessionmaker[AsyncSession]:
 
 
 @asynccontextmanager
-async def session_scope(tenant_id: uuid.UUID, *, engine: AsyncEngine | None = None) -> AsyncGenerator[AsyncSession]:
-    """Yield a session in one transaction bound to ``tenant_id`` for row-level security."""
+async def session_scope(
+    tenant_id: uuid.UUID, *, user_id: uuid.UUID | None = None, engine: AsyncEngine | None = None
+) -> AsyncGenerator[AsyncSession]:
+    """Yield one transaction bound to tenant and, for personal rows, an explicit active user."""
     async with _factory(engine)() as session, session.begin():
         await session.execute(
             text("SELECT set_config('app.tenant_id', :tenant_id, true)"),
             {"tenant_id": str(tenant_id)},
+        )
+        await session.execute(
+            text("SELECT set_config('app.user_id', :user_id, true)"),
+            {"user_id": str(user_id) if user_id is not None else ""},
         )
         yield session
 
 
 @asynccontextmanager
 async def admin_session(*, engine: AsyncEngine | None = None) -> AsyncGenerator[AsyncSession]:
-    """Yield a session in one transaction with no tenant bound; tenant-scoped tables return no rows."""
+    """Yield a transaction with no tenant or user bound; personal and tenant rows stay invisible."""
     async with _factory(engine)() as session, session.begin():
+        await session.execute(text("SELECT set_config('app.tenant_id', '', true)"))
+        await session.execute(text("SELECT set_config('app.user_id', '', true)"))
         yield session

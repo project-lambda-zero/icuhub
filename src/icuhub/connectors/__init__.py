@@ -2,8 +2,10 @@
 
 from icuhub.connectors.archer import Archer
 from icuhub.connectors.f5_bigip import F5BigIp
+from icuhub.connectors.forcepoint_dlp import ForcepointDlp
 from icuhub.connectors.fortify_fod import FortifyFod
 from icuhub.connectors.fortify_ssc import FortifySsc
+from icuhub.connectors.generic_git import GenericGit
 from icuhub.connectors.github import GitHub
 from icuhub.connectors.github_enterprise_server import GitHubEnterpriseServer
 from icuhub.connectors.gitlab import GitLab
@@ -27,6 +29,7 @@ CONNECTORS: dict[str, type[Connector]] = {
     Archer.kind: Archer,
     FortifySsc.kind: FortifySsc,
     FortifyFod.kind: FortifyFod,
+    GenericGit.kind: GenericGit,
     GitHub.kind: GitHub,
     GitHubEnterpriseServer.kind: GitHubEnterpriseServer,
     GitLab.kind: GitLab,
@@ -41,6 +44,7 @@ CONNECTORS: dict[str, type[Connector]] = {
     MendSca.kind: MendSca,
     OpenShift.kind: OpenShift,
     F5BigIp.kind: F5BigIp,
+    ForcepointDlp.kind: ForcepointDlp,
     GoogleThreatIntelligence.kind: GoogleThreatIntelligence,
     PrismaCloud.kind: PrismaCloud,
 }

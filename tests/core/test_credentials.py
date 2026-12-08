@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 
 import httpx2
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from icuhub.core.credentials import (
     CredentialBroker,
@@ -25,10 +26,13 @@ from icuhub.core.credentials import (
     KekConfigurationError,
     KekOperationError,
     OpenBaoTransitKek,
+    _legacy_credential_associated_data,
 )
 from icuhub.kit.types import SecretRef
+from icuhub.settings import Settings
+from icuhub.storage._personal_migration import LegacyCredentialMaterial, rewrap_legacy_credentials
 from icuhub.storage.db import admin_session, create_engine
-from icuhub.storage.models import Credential, Tenant
+from icuhub.storage.models import Connection, Credential, EndUser, Tenant
 
 _POSIX = os.name == "posix"
 _VAULT_BASE = "https://vault.example.test"
@@ -67,11 +71,58 @@ def _credential_id(ref: SecretRef) -> uuid.UUID:
     return uuid.UUID(ref.ref.removeprefix("cred:"))
 
 
-async def _tenant() -> uuid.UUID:
+class _Binding(NamedTuple):
+    tenant_id: uuid.UUID
+    owner_user_id: uuid.UUID
+    connection_id: uuid.UUID
+    field_name: str
+
+    @property
+    def broker_kwargs(self) -> dict[str, uuid.UUID | str]:
+        return {
+            "owner_user_id": self.owner_user_id,
+            "connection_id": self.connection_id,
+            "field_name": self.field_name,
+        }
+
+
+async def _binding() -> _Binding:
     tenant_id = uuid.uuid4()
+    owner_user_id = uuid.uuid4()
+    connection_id = uuid.uuid4()
+    field_name = "api_key"
     async with admin_session() as session:
         session.add(Tenant(id=tenant_id, slug=f"cred-{tenant_id.hex[:12]}", display_name="credentials"))
-    return tenant_id
+        await session.flush()
+        session.add(
+            EndUser(
+                id=owner_user_id,
+                tenant_id=tenant_id,
+                display_name="Credential Owner",
+                roles=["admin", "operator"],
+                groups=[],
+                disabled_at=None,
+            )
+        )
+        await session.flush()
+        session.add(
+            Connection(
+                id=connection_id,
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                kind="sample_scanner",
+                slug=f"connection-{tenant_id.hex[:12]}",
+                display_name="Credential connection",
+                config_json={},
+                egress_class="vendor_tenant",
+                allowed_operations=None,
+                status="active",
+                quarantine_reason=None,
+                last_health_at=None,
+                last_health_json=None,
+            )
+        )
+    return _Binding(tenant_id, owner_user_id, connection_id, field_name)
 
 
 @asynccontextmanager
@@ -96,6 +147,18 @@ async def _set_columns(credential_id: uuid.UUID, **columns: Any) -> None:
         assert row is not None
         for name, value in columns.items():
             setattr(row, name, value)
+
+
+async def _assert_binding(credential_id: uuid.UUID, binding: _Binding) -> None:
+    async with admin_session() as session:
+        row = await session.get(Credential, credential_id)
+        assert row is not None
+        assert row.tenant_id == binding.tenant_id
+        assert row.owner_user_id == binding.owner_user_id
+        assert row.connection_id == binding.connection_id
+        assert row.field_name == binding.field_name
+        assert row.quarantine_reason is None
+        assert row.aad_version == 2
 
 
 # File KEK
@@ -359,11 +422,12 @@ def test_openbao_rejects_wrapping_data_key_of_wrong_length_before_network(tmp_pa
 @pytest.mark.usefixtures("clean_database")
 def test_store_then_resolve_round_trips_secret(tmp_path: Path, app_database_url: str) -> None:
     async def scenario() -> None:
-        tenant_id = await _tenant()
+        binding = await _binding()
         async with _app_broker(app_database_url, _write_key(tmp_path)) as broker:
-            ref = await broker.store(tenant_id, "partner-token", b"s3cr3t")
+            ref = await broker.store(binding.tenant_id, "partner-token", b"s3cr3t", **binding.broker_kwargs)
             assert ref.ref.startswith("cred:")
-            assert await broker.resolve(tenant_id, ref) == b"s3cr3t"
+            await _assert_binding(_credential_id(ref), binding)
+            assert await broker.resolve(binding.tenant_id, ref, **binding.broker_kwargs) == b"s3cr3t"
 
     asyncio.run(scenario())
 
@@ -371,22 +435,23 @@ def test_store_then_resolve_round_trips_secret(tmp_path: Path, app_database_url:
 @pytest.mark.usefixtures("clean_database")
 def test_rotate_keeps_reference_and_replaces_stored_material(tmp_path: Path, app_database_url: str) -> None:
     async def scenario() -> None:
-        tenant_id = await _tenant()
+        binding = await _binding()
         async with _app_broker(app_database_url, _write_key(tmp_path)) as broker:
-            ref = await broker.store(tenant_id, "db-password", b"old-secret")
+            ref = await broker.store(binding.tenant_id, "db-password", b"old-secret", **binding.broker_kwargs)
             credential_id = _credential_id(ref)
             before = await _snapshot(credential_id)
 
-            rotated_ref = await broker.rotate(tenant_id, ref, b"new-secret")
+            rotated_ref = await broker.rotate(binding.tenant_id, ref, b"new-secret", **binding.broker_kwargs)
 
             assert rotated_ref == ref
-            assert await broker.resolve(tenant_id, ref) == b"new-secret"
+            assert await broker.resolve(binding.tenant_id, ref, **binding.broker_kwargs) == b"new-secret"
             after = await _snapshot(credential_id)
             assert after.dek_wrapped != before.dek_wrapped
             assert after.nonce != before.nonce
             assert after.ciphertext != before.ciphertext
             assert before.rotated_at is None
             assert after.rotated_at is not None
+            await _assert_binding(credential_id, binding)
 
     asyncio.run(scenario())
 
@@ -394,15 +459,35 @@ def test_rotate_keeps_reference_and_replaces_stored_material(tmp_path: Path, app
 @pytest.mark.usefixtures("clean_database")
 def test_wrong_tenant_cannot_resolve_or_rotate(tmp_path: Path, app_database_url: str) -> None:
     async def scenario() -> None:
-        owner = await _tenant()
-        other = await _tenant()
+        binding = await _binding()
+        other = await _binding()
         async with _app_broker(app_database_url, _write_key(tmp_path)) as broker:
-            ref = await broker.store(owner, "api-key", b"owner-only")
+            ref = await broker.store(binding.tenant_id, "api-key", b"owner-only", **binding.broker_kwargs)
             with pytest.raises(CredentialNotFound):
-                await broker.resolve(other, ref)
+                await broker.resolve(other.tenant_id, ref, **other.broker_kwargs)
             with pytest.raises(CredentialNotFound):
-                await broker.rotate(other, ref, b"hijacked")
-            assert await broker.resolve(owner, ref) == b"owner-only"
+                await broker.rotate(other.tenant_id, ref, b"hijacked", **other.broker_kwargs)
+            assert await broker.resolve(binding.tenant_id, ref, **binding.broker_kwargs) == b"owner-only"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("clean_database")
+@pytest.mark.parametrize("field_name", ["owner_user_id", "connection_id", "field_name"])
+def test_wrong_binding_component_cannot_resolve_or_rotate(
+    tmp_path: Path, app_database_url: str, field_name: str
+) -> None:
+    async def scenario() -> None:
+        binding = await _binding()
+        async with _app_broker(app_database_url, _write_key(tmp_path)) as broker:
+            ref = await broker.store(binding.tenant_id, "api-key", b"owner-only", **binding.broker_kwargs)
+            kwargs = dict(binding.broker_kwargs)
+            kwargs[field_name] = uuid.uuid4() if field_name != "field_name" else "wrong_field"
+            with pytest.raises(CredentialNotFound):
+                await broker.resolve(binding.tenant_id, ref, **kwargs)
+            with pytest.raises(CredentialNotFound):
+                await broker.rotate(binding.tenant_id, ref, b"hijacked", **kwargs)
+            assert await broker.resolve(binding.tenant_id, ref, **binding.broker_kwargs) == b"owner-only"
 
     asyncio.run(scenario())
 
@@ -411,10 +496,10 @@ def test_wrong_tenant_cannot_resolve_or_rotate(tmp_path: Path, app_database_url:
 @pytest.mark.parametrize("raw_ref", ["cred:not-a-uuid", "cred:", "vault:1"])
 def test_malformed_reference_is_not_found(tmp_path: Path, app_database_url: str, raw_ref: str) -> None:
     async def scenario() -> None:
-        tenant_id = await _tenant()
+        binding = await _binding()
         async with _app_broker(app_database_url, _write_key(tmp_path)) as broker:
             with pytest.raises(CredentialNotFound):
-                await broker.resolve(tenant_id, SecretRef(ref=raw_ref))
+                await broker.resolve(binding.tenant_id, SecretRef(ref=raw_ref), **binding.broker_kwargs)
 
     asyncio.run(scenario())
 
@@ -422,10 +507,12 @@ def test_malformed_reference_is_not_found(tmp_path: Path, app_database_url: str,
 @pytest.mark.usefixtures("clean_database")
 def test_unknown_credential_is_not_found(tmp_path: Path, app_database_url: str) -> None:
     async def scenario() -> None:
-        tenant_id = await _tenant()
+        binding = await _binding()
         async with _app_broker(app_database_url, _write_key(tmp_path)) as broker:
             with pytest.raises(CredentialNotFound):
-                await broker.resolve(tenant_id, SecretRef(ref=f"cred:{uuid.uuid4()}"))
+                await broker.resolve(
+                    binding.tenant_id, SecretRef(ref=f"cred:{uuid.uuid4()}"), **binding.broker_kwargs
+                )
 
     asyncio.run(scenario())
 
@@ -433,14 +520,14 @@ def test_unknown_credential_is_not_found(tmp_path: Path, app_database_url: str) 
 @pytest.mark.usefixtures("clean_database")
 def test_tampered_ciphertext_fails_closed(tmp_path: Path, app_database_url: str) -> None:
     async def scenario() -> None:
-        tenant_id = await _tenant()
+        binding = await _binding()
         async with _app_broker(app_database_url, _write_key(tmp_path)) as broker:
-            ref = await broker.store(tenant_id, "api-key", b"value")
+            ref = await broker.store(binding.tenant_id, "api-key", b"value", **binding.broker_kwargs)
             credential_id = _credential_id(ref)
             current = await _snapshot(credential_id)
             await _set_columns(credential_id, ciphertext=_flip_last_byte(current.ciphertext))
             with pytest.raises(CredentialDecryptionError):
-                await broker.resolve(tenant_id, ref)
+                await broker.resolve(binding.tenant_id, ref, **binding.broker_kwargs)
 
     asyncio.run(scenario())
 
@@ -448,12 +535,92 @@ def test_tampered_ciphertext_fails_closed(tmp_path: Path, app_database_url: str)
 @pytest.mark.usefixtures("clean_database")
 def test_tampered_kek_identifier_fails_closed(tmp_path: Path, app_database_url: str) -> None:
     async def scenario() -> None:
-        tenant_id = await _tenant()
+        binding = await _binding()
         async with _app_broker(app_database_url, _write_key(tmp_path)) as broker:
-            ref = await broker.store(tenant_id, "api-key", b"value")
+            ref = await broker.store(binding.tenant_id, "api-key", b"value", **binding.broker_kwargs)
             await _set_columns(_credential_id(ref), kek_id="file-sha256:" + "0" * 64)
             with pytest.raises(KekOperationError):
-                await broker.resolve(tenant_id, ref)
+                await broker.resolve(binding.tenant_id, ref, **binding.broker_kwargs)
+
+    asyncio.run(scenario())
+
+
+# Personal migration rewrap
+
+
+@pytest.mark.usefixtures("clean_database")
+def test_legacy_v1_credential_rewrap_preserves_secret_and_binds_owner(tmp_path: Path, app_database_url: str) -> None:
+    key_path = _write_key(tmp_path)
+    settings = Settings(
+        database_url=app_database_url,
+        kek_provider="file",
+        kek_file_path=key_path,
+        automation_enabled=False,
+    )
+
+    async def scenario() -> None:
+        binding = await _binding()
+        credential_id = uuid.uuid4()
+        kek = FileKek(key_path)
+        old_aad = _legacy_credential_associated_data(binding.tenant_id, credential_id, kek.kek_id(binding.tenant_id))
+        old_dek = os.urandom(32)
+        old_wrapped = await kek.wrap(old_dek, tenant_id=binding.tenant_id, aad=old_aad)
+        old_nonce = os.urandom(12)
+        old_ciphertext = AESGCM(old_dek).encrypt(old_nonce, b"legacy-secret", old_aad)
+        async with admin_session() as session:
+            session.add(
+                Credential(
+                    id=credential_id,
+                    tenant_id=binding.tenant_id,
+                    owner_user_id=binding.owner_user_id,
+                    connection_id=binding.connection_id,
+                    field_name=binding.field_name,
+                    quarantine_reason="legacy_rewrap_test",
+                    aad_version=1,
+                    name="legacy-api-key",
+                    kek_id=kek.kek_id(binding.tenant_id),
+                    dek_wrapped=old_wrapped,
+                    nonce=old_nonce,
+                    ciphertext=old_ciphertext,
+                    rotated_at=None,
+                )
+            )
+
+        rewrapped = rewrap_legacy_credentials(
+            [
+                LegacyCredentialMaterial(
+                    id=credential_id,
+                    tenant_id=binding.tenant_id,
+                    owner_user_id=binding.owner_user_id,
+                    connection_id=binding.connection_id,
+                    field_name=binding.field_name,
+                    kek_id=kek.kek_id(binding.tenant_id),
+                    dek_wrapped=old_wrapped,
+                    nonce=old_nonce,
+                    ciphertext=old_ciphertext,
+                )
+            ],
+            settings=settings,
+        )
+        material = rewrapped[credential_id]
+        assert material.dek_wrapped != old_wrapped
+        assert material.nonce != old_nonce
+        assert material.ciphertext != old_ciphertext
+
+        await _set_columns(
+            credential_id,
+            quarantine_reason=None,
+            aad_version=2,
+            dek_wrapped=material.dek_wrapped,
+            nonce=material.nonce,
+            ciphertext=material.ciphertext,
+        )
+        await _assert_binding(credential_id, binding)
+        async with _app_broker(app_database_url, key_path) as broker:
+            ref = SecretRef(ref=f"cred:{credential_id}")
+            assert await broker.resolve(binding.tenant_id, ref, **binding.broker_kwargs) == b"legacy-secret"
+            with pytest.raises(CredentialNotFound):
+                await broker.resolve(binding.tenant_id, ref, **dict(binding.broker_kwargs, field_name="wrong_field"))
 
     asyncio.run(scenario())
 

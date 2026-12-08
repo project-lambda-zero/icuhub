@@ -68,6 +68,8 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: archive-tmp
+              mountPath: /tmp/archive
             - name: openbao-token
               mountPath: /var/run/icuhub/runtime
               readOnly: true
@@ -79,6 +81,9 @@ spec:
               readOnly: true
       volumes:
         - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: archive-tmp
           emptyDir:
             sizeLimit: 256Mi
         - name: openbao-token

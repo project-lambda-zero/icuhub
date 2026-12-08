@@ -7,6 +7,7 @@ metadata:
     app.kubernetes.io/name: icuhub
     app.kubernetes.io/part-of: icuhub
     app.kubernetes.io/component: migrate
+    app.kubernetes.io/rewrap-credentials: "true"
 spec:
   # Recreate before each install: delete the prior Job, apply, then wait for completion (see docs).
   backoffLimit: 2
@@ -18,6 +19,7 @@ spec:
         app.kubernetes.io/name: icuhub
         app.kubernetes.io/part-of: icuhub
         app.kubernetes.io/component: migrate
+        app.kubernetes.io/rewrap-credentials: "true"
     spec:
       serviceAccountName: icuhub-runtime
       automountServiceAccountToken: false
@@ -29,13 +31,13 @@ spec:
       containers:
         - name: migrate
           image: icuhub
-          # Exact argv: the dispatcher accepts only ["migrate"] with no extra arguments.
-          command: ["python", "-m", "icuhub", "migrate"]
+          # Direct upgrades can cross 0007 and therefore carry rewrap capability.
+          command: ["python", "-m", "icuhub", "migrate", "--to", "head"]
           envFrom:
             - configMapRef:
                 name: icuhub-config
           env:
-            # Owner role: migrations create the SECURITY DEFINER functions and need owner privileges.
+            # Migration role: 0008-0010 require superuser or BYPASSRLS. 0007 also needs the configured KEK access.
             - name: ICUHUB_DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -60,7 +62,17 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: openbao-token
+              mountPath: /var/run/icuhub/runtime
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
+        - name: openbao-token
+          secret:
+            secretName: icuhub-openbao
+            defaultMode: 288
+            items:
+              - key: openbao-token
+                path: openbao-token

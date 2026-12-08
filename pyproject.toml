@@ -40,7 +40,7 @@ dev = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-icuhub = ["connectors/**/*.json"]
+icuhub = ["connectors/**/*.json", "api/templates/*.html"]
 
 [tool.ruff]
 target-version = "py311"

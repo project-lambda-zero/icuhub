@@ -9,7 +9,7 @@ from fastapi import Depends, Header
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from icuhub.api.auth import current_caller
-from icuhub.api.problems import ProblemError
+from icuhub.api.problems import AuthorizationError, ProblemError
 from icuhub.connectors import CONNECTORS
 from icuhub.core.auth_types import Caller
 from icuhub.core.services import Services, get_services
@@ -37,8 +37,10 @@ def connector_registry() -> ConnectorRegistry:
 
 
 async def tenant_session(caller: Caller = Depends(current_caller)) -> AsyncIterator[AsyncSession]:
-    """One transaction bound to the caller's tenant; commits when the route returns."""
-    async with session_scope(caller.tenant_id) as session:
+    """One transaction bound to the caller's tenant and optional personal user."""
+    if caller.tenant_id is None:
+        raise AuthorizationError("end-user bootstrap is required")
+    async with session_scope(caller.tenant_id, user_id=caller.user_id) as session:
         yield session
 
 

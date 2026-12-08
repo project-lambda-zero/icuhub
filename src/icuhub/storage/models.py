@@ -20,8 +20,6 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
-    LargeBinary,
-    MetaData,
     SmallInteger,
     String,
     Text,
@@ -29,8 +27,10 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from icuhub.storage.base import Base
 
 __all__ = [
     "TENANT_TABLES",
@@ -41,8 +41,14 @@ __all__ = [
     "Base",
     "CaseMember",
     "Connection",
+    "ConsumerAccessToken",
+    "ConsumerAuthorizationRequest",
+    "ConsumerClient",
+    "ConsumerGrant",
+    "ConsumerGrantConnection",
     "CorrelationCase",
     "Credential",
+    "EndUser",
     "EvidenceItem",
     "FileImport",
     "Finding",
@@ -52,6 +58,7 @@ __all__ = [
     "PolicyRule",
     "QuarantineItem",
     "RawBatch",
+    "RawBatchTombstone",
     "ServiceAccount",
     "SourceRecord",
     "StreamState",
@@ -60,29 +67,12 @@ __all__ = [
     "Tenant",
     "TicketLink",
     "TicketRoute",
+    "UserIdentity",
+    "VendorOAuthAttempt",
+    "VendorOAuthGrant",
     "WebhookDelivery",
     "WebhookEndpoint",
 ]
-
-_NAMING = {
-    "ix": "ix_%(table_name)s_%(column_0_N_name)s",
-    "uq": "uq_%(table_name)s_%(column_0_N_name)s",
-    "ck": "ck_%(table_name)s_%(constraint_name)s",
-    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
-    "pk": "pk_%(table_name)s",
-}
-
-
-class Base(DeclarativeBase):
-    metadata = MetaData(naming_convention=_NAMING)
-    type_annotation_map = {
-        dict[str, Any]: JSONB,
-        list[Any]: JSONB,
-        uuid.UUID: UUID(as_uuid=True),
-        datetime: DateTime(timezone=True),
-        bytes: LargeBinary,
-    }
-
 
 def _pk() -> Mapped[uuid.UUID]:
     return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -106,8 +96,35 @@ class Tenant(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class EndUser(Base):
+    """A human principal with emergency-disable isolation; bootstrap creates a dedicated tenant."""
+
+    __tablename__ = "end_user"
+
+    id: Mapped[uuid.UUID] = _pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenant.id", ondelete="CASCADE"))
+    display_name: Mapped[str] = mapped_column(String(200))
+    roles: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    groups: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    created_at: Mapped[datetime] = _created()
+    disabled_at: Mapped[datetime | None]
+
+
+class UserIdentity(Base):
+    """A verified OIDC issuer/subject pair bound to exactly one end user."""
+
+    __tablename__ = "user_identity"
+    __table_args__ = (UniqueConstraint("oidc_issuer", "oidc_subject"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("end_user.id", ondelete="CASCADE"), index=True)
+    oidc_issuer: Mapped[str] = mapped_column(Text)
+    oidc_subject: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created()
+
+
 class ServiceAccount(Base):
-    """A caller identity: hashed API key or an OIDC subject, with roles."""
+    """A non-human caller identity with a hashed API key and roles."""
 
     __tablename__ = "service_account"
     __table_args__ = (UniqueConstraint("tenant_id", "name"),)
@@ -117,8 +134,6 @@ class ServiceAccount(Base):
     name: Mapped[str] = mapped_column(String(200))
     key_prefix: Mapped[str | None] = mapped_column(String(16), unique=True)
     key_hash: Mapped[str | None] = mapped_column(String(64))
-    oidc_issuer: Mapped[str | None] = mapped_column(Text)
-    oidc_subject: Mapped[str | None] = mapped_column(Text)
     roles: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
     groups: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
     created_at: Mapped[datetime] = _created()
@@ -126,12 +141,21 @@ class ServiceAccount(Base):
 
 
 class Credential(Base):
-    """Envelope-encrypted secret (ADR-0006). ``SecretRef.ref`` is ``cred:<id>``."""
+    """Envelope-encrypted secret bound to one owner, connection, and config field."""
 
     __tablename__ = "credential"
 
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant()
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("end_user.id", ondelete="CASCADE"), index=True
+    )
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("connection.id", ondelete="CASCADE"), index=True
+    )
+    field_name: Mapped[str | None] = mapped_column(String(200))
+    quarantine_reason: Mapped[str | None] = mapped_column(String(64))
+    aad_version: Mapped[int] = mapped_column(SmallInteger, server_default=text("2"))
     name: Mapped[str] = mapped_column(String(200))
     kek_id: Mapped[str] = mapped_column(String(200))
     dek_wrapped: Mapped[bytes]
@@ -143,10 +167,13 @@ class Credential(Base):
 
 class Connection(Base):
     __tablename__ = "connection"
-    __table_args__ = (UniqueConstraint("tenant_id", "slug"),)
+    __table_args__ = (UniqueConstraint("owner_user_id", "slug"),)
 
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant()
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("end_user.id", ondelete="CASCADE"), index=True
+    )
     kind: Mapped[str] = mapped_column(String(64))
     slug: Mapped[str] = mapped_column(String(63))
     display_name: Mapped[str] = mapped_column(String(200))
@@ -154,6 +181,7 @@ class Connection(Base):
     egress_class: Mapped[str] = mapped_column(String(32), server_default=text("'vendor_tenant'"))
     allowed_operations: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     status: Mapped[str] = mapped_column(String(16), server_default=text("'active'"))
+    quarantine_reason: Mapped[str | None] = mapped_column(String(64))
     last_health_at: Mapped[datetime | None]
     last_health_json: Mapped[dict[str, Any] | None]
     created_at: Mapped[datetime] = _created()
@@ -242,7 +270,26 @@ class RawBatch(Base):
     nonce: Mapped[bytes]
     payload_enc: Mapped[bytes]
     created_at: Mapped[datetime] = _created()
-    expires_at: Mapped[datetime]
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class RawBatchTombstone(Base):
+    """Non-secret raw metadata retained after encrypted payload deletion for signed evidence exports."""
+
+    __tablename__ = "raw_batch_tombstone"
+
+    id: Mapped[uuid.UUID] = _pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant()
+    connection_id: Mapped[uuid.UUID]
+    sync_run_id: Mapped[uuid.UUID | None]
+    origin: Mapped[str] = mapped_column(String(16))
+    stream: Mapped[str] = mapped_column(String(100))
+    digest: Mapped[str] = mapped_column(String(71))
+    record_count: Mapped[int] = mapped_column(Integer)
+    parser_version: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    purged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class QuarantineItem(Base):
@@ -250,7 +297,7 @@ class QuarantineItem(Base):
 
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant()
-    raw_batch_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("raw_batch.id", ondelete="CASCADE"))
+    raw_batch_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("raw_batch.id", ondelete="SET NULL"))
     record_index: Mapped[int] = mapped_column(Integer)
     error_class: Mapped[str] = mapped_column(String(100))
     error_detail: Mapped[str] = mapped_column(Text)
@@ -454,12 +501,17 @@ class ActionRequest(Base):
 
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant()
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("end_user.id", ondelete="CASCADE"), index=True)
     connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("connection.id", ondelete="CASCADE"))
     action: Mapped[str] = mapped_column(String(100))
     classification: Mapped[str] = mapped_column(String(16))
     args_json: Mapped[dict[str, Any]]
     args_digest: Mapped[str] = mapped_column(String(71))
     caller_id: Mapped[str] = mapped_column(String(200))
+    initiator_kind: Mapped[str] = mapped_column(String(24), server_default=text("'service_account'"))
+    initiator_grant_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("consumer_grant.id", ondelete="SET NULL"), index=True
+    )
     correlation_id: Mapped[str | None] = mapped_column(String(200))
     idempotency_key: Mapped[str] = mapped_column(String(200))
     natural_key: Mapped[str | None] = mapped_column(String(200))
@@ -552,6 +604,7 @@ class WebhookDelivery(Base):
 
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant()
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("end_user.id", ondelete="CASCADE"), index=True)
     connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("connection.id", ondelete="CASCADE"))
     endpoint_id: Mapped[str] = mapped_column(ForeignKey("webhook_endpoint.id", ondelete="CASCADE"))
     vendor_delivery_id: Mapped[str] = mapped_column(String(200))
@@ -569,6 +622,7 @@ class FileImport(Base):
 
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant()
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("end_user.id", ondelete="CASCADE"), index=True)
     connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("connection.id", ondelete="CASCADE"))
     importer: Mapped[str] = mapped_column(String(100))
     filename: Mapped[str] = mapped_column(Text)
@@ -641,6 +695,18 @@ class Notification(Base):
     created_at: Mapped[datetime] = _created()
     sent_at: Mapped[datetime | None]
 
+
+from icuhub.storage.consumer_models import (  # noqa: E402
+    ConsumerAccessToken,
+    ConsumerAuthorizationRequest,
+    ConsumerClient,
+    ConsumerGrant,
+    ConsumerGrantConnection,
+)
+from icuhub.storage.vendor_oauth_models import (  # noqa: E402
+    VendorOAuthAttempt,
+    VendorOAuthGrant,
+)
 
 TENANT_TABLES: tuple[str, ...] = tuple(
     sorted(t.name for t in Base.metadata.sorted_tables if "tenant_id" in t.c and t.name != "job")

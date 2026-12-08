@@ -14,11 +14,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from icuhub.core.audit import append as append_audit
-from icuhub.core.auth_types import Caller
+from icuhub.core.connections import connection_execution_caller, execution_caller, get_connection
 from icuhub.core.correlation import link_finding, record_raw_evidence
 from icuhub.core.credentials import EncryptedBlob
 from icuhub.core.outbox import add_event
 from icuhub.core.queue import DuplicateActiveJob, enqueue
+from icuhub.core.retention import is_raw_batch_expired
 from icuhub.core.services import get_services
 from icuhub.kit.connector import Connector, StreamSpec
 from icuhub.kit.errors import ConfigError, NotFound, VendorContractError
@@ -284,7 +285,7 @@ async def commit_batch(
                 case = await link_finding(session, existing)
                 await record_raw_evidence(session, case, raw)
                 await _finding_event(session, existing, "icuhub.finding.upserted")
-                await _enqueue_route(session, case.id, connection.tenant_id)
+                await _enqueue_route(session, case.id, connection)
                 counts["findings"] += 1
             elif existing.revision_digest != revision:
                 existing.ocsf_json = document
@@ -299,7 +300,7 @@ async def commit_batch(
                 # Finding.raw_batch_id moves to this batch; earlier batches stay as case evidence from their own commits.
                 await record_raw_evidence(session, case, raw)
                 await _finding_event(session, existing, "icuhub.finding.upserted")
-                await _enqueue_route(session, case.id, connection.tenant_id)
+                await _enqueue_route(session, case.id, connection)
                 counts["findings"] += 1
             else:
                 # A reappearing finding must reopen even when its document is unchanged.
@@ -310,7 +311,7 @@ async def commit_batch(
                 case = await link_finding(session, existing)
                 await record_raw_evidence(session, case, raw)
                 if transitioned:
-                    await _enqueue_route(session, case.id, connection.tenant_id)
+                    await _enqueue_route(session, case.id, connection)
                 counts["unchanged"] += 1
     if state is not None and checkpoint is not None:
         if expected_version is not None and state.version != expected_version:
@@ -418,15 +419,16 @@ async def _finding_event(session: AsyncSession, finding: Finding, event_type: st
     )
 
 
-async def _enqueue_route(session: AsyncSession, case_id: uuid.UUID, tenant_id: uuid.UUID) -> None:
+async def _enqueue_route(session: AsyncSession, case_id: uuid.UUID, connection: Connection) -> None:
+    caller = connection_execution_caller(connection, caller_id="route-scheduler")
     try:
         await enqueue(
-        session,
-        "tickets",
-        "route_case",
-        {"case_id": str(case_id), "tenant_id": str(tenant_id)},
-        tenant_id=tenant_id,
-            dedupe_key=f"{tenant_id}:route:{case_id}",
+            session,
+            "tickets",
+            "route_case",
+            {"case_id": str(case_id), "tenant_id": str(caller.tenant_id), "user_id": str(caller.user_id)},
+            tenant_id=caller.tenant_id,
+            dedupe_key=f"{caller.tenant_id}:route:{case_id}",
         )
     except DuplicateActiveJob:
         return
@@ -484,9 +486,7 @@ async def trigger_sync(
             raise ValueError("commit_sha requires a target_id")
         if mode != "incremental":
             raise ValueError("commit_sha is only valid for incremental mode")
-    connection = await session.get(Connection, connection_id)
-    if connection is None or connection.tenant_id != caller.tenant_id:
-        raise NotFound("connection not found")
+    connection = await get_connection(session, caller, connection_id)
     _require_declared_mode(_stream_spec(connection, stream), stream, mode)
     target_key = str(target_id) if target_id else ""
     partition = _commit_partition(commit_sha)
@@ -516,6 +516,7 @@ async def trigger_sync(
             "connection_id": str(connection_id),
             "stream": stream,
             "tenant_id": str(caller.tenant_id),
+            "user_id": str(caller.user_id),
             "target_id": str(target_id) if target_id else None,
             "mode": mode,
             "commit_sha": commit_sha,
@@ -559,7 +560,7 @@ async def _resolve_absent(
         await session.flush()
         case = await link_finding(session, finding)
         await _finding_event(session, finding, "icuhub.finding.resolved")
-        await _enqueue_route(session, case.id, connection.tenant_id)
+        await _enqueue_route(session, case.id, connection)
     return "complete"
 
 
@@ -715,17 +716,16 @@ async def run_sync_job(payload: dict[str, Any], lease: Any = None) -> dict[str, 
     every target gets its own stream state, sync run, and checkpoint.
     """
     services = get_services()
-    tenant_id = uuid.UUID(payload["tenant_id"])
+    caller = execution_caller(payload, caller_id="sync-worker")
+    tenant_id = caller.tenant_id
     connection_id = uuid.UUID(payload["connection_id"])
     stream = payload["stream"]
     mode = payload.get("mode", "incremental")
     target_id = uuid.UUID(payload["target_id"]) if payload.get("target_id") else None
     commit_sha = payload.get("commit_sha")
-    async with session_scope(tenant_id) as session:
-        connection = await session.get(Connection, connection_id)
-        if connection is None:
-            return {"skipped": True}
-        connector = await services.runtime.open(session, tenant_id, connection.id)
+    async with session_scope(tenant_id, user_id=caller.user_id) as session:
+        connection = await get_connection(session, caller, connection_id)
+        connector = await services.runtime.open(session, caller, connection.id)
         spec = connector.streams()[stream]
         target = await session.get(TargetRow, target_id) if target_id else None
         if commit_sha is not None:
@@ -772,14 +772,16 @@ async def replay(session: AsyncSession, caller: Any, raw_batch_id: uuid.UUID) ->
     raw = await session.get(RawBatch, raw_batch_id)
     if raw is None or raw.tenant_id != caller.tenant_id:
         raise VendorContractError("raw batch not found")
+    connection = await get_connection(session, caller, raw.connection_id)
+    if is_raw_batch_expired(raw):
+        raise VendorContractError("raw batch expired")
     payload = await services.broker.decrypt_blob(
         caller.tenant_id,
         raw.id,
         EncryptedBlob(kek_id=raw.kek_id, dek_wrapped=raw.dek_wrapped, nonce=raw.nonce, ciphertext=raw.payload_enc),
     )
     records = json.loads(payload.decode("utf-8"))
-    connection = await session.get(Connection, raw.connection_id)
-    connector = await services.runtime.open(session, caller.tenant_id, connection.id)
+    connector = await services.runtime.open(session, caller, connection.id)
     return await commit_batch(
         session,
         connection=connection,
@@ -791,8 +793,8 @@ async def replay(session: AsyncSession, caller: Any, raw_batch_id: uuid.UUID) ->
 
 
 async def run_replay_job(payload: dict[str, Any], lease: Any = None) -> dict[str, Any]:
-    async with session_scope(uuid.UUID(payload["tenant_id"])) as session:
-        caller = Caller(id="replayer", tenant_id=uuid.UUID(payload["tenant_id"]), roles=frozenset({"system"}))
+    caller = execution_caller(payload, caller_id="replayer")
+    async with session_scope(caller.tenant_id, user_id=caller.user_id) as session:
         return await replay(session, caller, uuid.UUID(payload["raw_batch_id"]))
 
 
@@ -803,9 +805,7 @@ async def submit_import(
     from icuhub.storage.models import FileImport  # noqa: PLC0415
 
     services = get_services()
-    connection = await session.get(Connection, connection_id)
-    if connection is None or connection.tenant_id != caller.tenant_id:
-        raise NotFound("connection not found")
+    connection = await get_connection(session, caller, connection_id)
     cls = services.runtime._class(connection)
     spec = cls.importers().get(importer)
     if spec is None:
@@ -835,6 +835,7 @@ async def submit_import(
     )
     record = FileImport(
         tenant_id=caller.tenant_id,
+        owner_user_id=caller.user_id,
         connection_id=connection_id,
         importer=importer,
         filename=filename,
@@ -848,7 +849,7 @@ async def submit_import(
         session,
         "imports",
         "import",
-        {"file_import_id": str(record.id), "tenant_id": str(caller.tenant_id)},
+        {"file_import_id": str(record.id), "tenant_id": str(caller.tenant_id), "user_id": str(caller.user_id)},
         tenant_id=caller.tenant_id,
         dedupe_key=f"{caller.tenant_id}:import:{record.id}",
     )
@@ -861,23 +862,25 @@ async def run_import_job(payload: dict[str, Any], lease: Any = None) -> dict[str
     from icuhub.storage.models import FileImport  # noqa: PLC0415
 
     services = get_services()
-    tenant_id = uuid.UUID(payload["tenant_id"])
-    async with session_scope(tenant_id) as session:
+    caller = execution_caller(payload, caller_id="import-worker")
+    tenant_id = caller.tenant_id
+    async with session_scope(tenant_id, user_id=caller.user_id) as session:
         record = await session.get(FileImport, uuid.UUID(payload["file_import_id"]))
-        if record is None or record.state == "done":
+        if record is None or record.state == "done" or record.owner_user_id != caller.user_id:
             return {"skipped": True}
+        connection = await get_connection(session, caller, record.connection_id)
         raw = await session.get(RawBatch, record.raw_batch_id)
-        if raw is None:
+        if raw is None or is_raw_batch_expired(raw):
             record.state = "failed"
-            record.error = "raw batch missing"
+            record.error = "raw batch missing" if raw is None else "RawBatchExpired"
+            record.finished_at = datetime.now(UTC)
             return {"state": "failed"}
         data = await services.broker.decrypt_blob(
             tenant_id,
             raw.id,
             EncryptedBlob(kek_id=raw.kek_id, dek_wrapped=raw.dek_wrapped, nonce=raw.nonce, ciphertext=raw.payload_enc),
         )
-        connection = await session.get(Connection, record.connection_id)
-        connector = await services.runtime.open(session, tenant_id, connection.id)
+        connector = await services.runtime.open(session, caller, connection.id)
         spec = connector.importers()[record.importer]
         imported = ImportedFile(filename=record.filename, media_type=None, data=data)
         totals = {"findings": 0, "records": 0, "quarantined": 0, "unchanged": 0}
@@ -914,16 +917,17 @@ async def scheduler_once(now: datetime | None = None, limit: int = 100) -> int:
     now = now or datetime.now(UTC)
     scheduled = 0
     for due in await due_stream_states(now, limit):
-        async with session_scope(due.tenant_id) as session:
+        caller = execution_caller(
+            {"tenant_id": str(due.tenant_id), "user_id": str(due.owner_user_id)}, caller_id="scheduler"
+        )
+        async with session_scope(due.tenant_id, user_id=due.owner_user_id) as session:
             state = await session.get(StreamState, due.id)
             if state is None:
                 continue
-            connection = await session.get(Connection, state.connection_id)
+            connection = await get_connection(session, caller, state.connection_id)
             full_due = state.last_full_at is None or now - state.last_full_at > timedelta(seconds=state.full_interval_s)
             state.next_run_at = now + timedelta(seconds=state.interval_s)
             try:
-                if connection is None:
-                    raise ConfigError("connection not found")
                 mode = _scheduled_mode(_stream_spec(connection, state.stream).modes, full_due)
             except (ConfigError, ValueError):
                 # A stale state row (connection removed or stream retired) must not abort the scheduling pass.
@@ -940,6 +944,7 @@ async def scheduler_once(now: datetime | None = None, limit: int = 100) -> int:
                         "connection_id": str(state.connection_id),
                         "stream": state.stream,
                         "tenant_id": str(state.tenant_id),
+                        "user_id": str(connection.owner_user_id),
                         "target_id": str(state.target_id) if state.target_id else None,
                         "mode": mode,
                     },

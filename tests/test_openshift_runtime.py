@@ -126,10 +126,12 @@ def test_evidence_keys_mounted_only_by_api() -> None:
             assert "evidence-keys" not in _secret_volumes(doc), name
 
 
-def test_openbao_token_mounted_by_runtime_but_not_migration() -> None:
+def test_openbao_token_mounted_only_by_runtime_and_rewrap_migration() -> None:
     for doc in _workloads():
         name = doc["metadata"]["name"]
-        if _component(doc) == "migrate":
+        labels = doc["spec"]["template"]["metadata"]["labels"]
+        rewrap = _component(doc) == "migrate" and labels.get("app.kubernetes.io/rewrap-credentials") == "true"
+        if _component(doc) == "migrate" and not rewrap:
             assert "openbao-token" not in _mounts(doc), name
             assert "openbao-token" not in _secret_volumes(doc), name
         else:
@@ -145,7 +147,7 @@ def test_migration_job_is_one_shot_with_exact_argv() -> None:
     pod = _pod_spec(job)
     assert pod["restartPolicy"] == "Never"
     container = pod["containers"][0]
-    assert container["command"] == ["python", "-m", "icuhub", "migrate"]
+    assert container["command"] == ["python", "-m", "icuhub", "migrate", "--to", "head"]
     db_ref = next(e for e in container["env"] if e["name"] == "ICUHUB_DATABASE_URL")
     assert db_ref["valueFrom"]["secretKeyRef"]["name"] == "icuhub-migrate-db"
 
@@ -256,6 +258,45 @@ def test_optional_oidc_egress_is_api_only_single_host_https() -> None:
     (rule,) = policy["spec"]["egress"]
     assert rule["to"] == [{"ipBlock": {"cidr": "192.0.2.10/32"}}]
     assert rule["ports"] == [{"protocol": "TCP", "port": 443}]
+
+
+def test_staged_migration_jobs_pause_for_owner_mapping_and_limit_rewrap_capability() -> None:
+    paths = sorted((DEPLOY / "optional" / "migration").glob("*.yaml"))
+    jobs = [_docs(path)[0] for path in paths]
+    assert [job["metadata"]["name"] for job in jobs] == [
+        "icuhub-migrate-expand",
+        "icuhub-map-owners",
+        "icuhub-migrate-rewrap",
+        "icuhub-migrate-finalize",
+    ]
+    commands = [job["spec"]["template"]["spec"]["containers"][0]["command"] for job in jobs]
+    assert commands[0][-2:] == ["--to", "0006_personal_identity_expand"]
+    assert commands[1][-2:] == ["--owner-map", "/var/run/icuhub/owner-map/owners.json"]
+    assert commands[2][-2:] == ["--to", "0007_personal_identity_backfill"]
+    assert commands[3][-2:] == ["--to", "head"]
+    for job in jobs:
+        name = job["metadata"]["name"]
+        rewrap = name == "icuhub-migrate-rewrap"
+        labels = job["spec"]["template"]["metadata"]["labels"]
+        assert (labels.get("app.kubernetes.io/rewrap-credentials") == "true") is rewrap
+        assert ("openbao-token" in _mounts(job)) is rewrap
+        assert ("openbao-token" in _secret_volumes(job)) is rewrap
+    owner_map = jobs[1]["spec"]["template"]["spec"]["volumes"]
+    config_map = next(volume["configMap"] for volume in owner_map if volume["name"] == "owner-map")
+    assert config_map["name"] == "icuhub-personal-owner-map"
+    assert config_map["items"] == [{"key": "owners.json", "path": "owners.json"}]
+
+    policies = _docs(DEPLOY / "networkpolicies.yaml")
+    runtime = next(policy for policy in policies if policy["metadata"]["name"] == "allow-openbao-egress")
+    assert runtime["spec"]["podSelector"]["matchExpressions"][0]["values"] == ["api", "worker"]
+    migration = next(
+        policy for policy in policies if policy["metadata"]["name"] == "allow-openbao-migration-rewrap-egress"
+    )
+    assert migration["spec"]["podSelector"]["matchLabels"] == {
+        "app.kubernetes.io/component": "migrate",
+        "app.kubernetes.io/rewrap-credentials": "true",
+    }
+    assert migration["spec"]["egress"][0]["ports"] == [{"protocol": "TCP", "port": 8200}]
 
 
 def test_kustomization_lists_only_existing_manifests_and_excludes_optional() -> None:

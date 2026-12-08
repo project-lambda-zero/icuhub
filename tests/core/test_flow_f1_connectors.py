@@ -52,15 +52,12 @@ from icuhub.storage.models import (
 )
 from icuhub.storage.models import Target as TargetRow
 from icuhub.workers.main import run_once
+from tests.core.helpers import caller_for, ensure_end_user, user_id_for
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 INVICTI_BASE = "https://invicti.example.test/api/1.0"
 NESSUS_BASE = "https://nessus.example.test"
 JIRA_BASE = "https://jira.example.test"
-INVICTI_TOKEN_REF = "invicti-api-token"
-NESSUS_ACCESS_REF = "nessus-access-key"
-NESSUS_SECRET_REF = "nessus-secret-key"
-JIRA_TOKEN_REF = "jira-api-token"
 JIRA_ACCOUNT = "svc-automation@example.test"
 JIRA_KEY = "ICU"
 SSC_BASE = "https://ssc.example.test/ssc"
@@ -151,7 +148,7 @@ def _invicti_scanner() -> _Scanner:
     scans = _fixture("invicti_enterprise", "scans.json")
     return _Scanner(
         kind=InvictiEnterprise.kind,
-        config={"base_url": INVICTI_BASE, "user_id": "api-user", "api_token": {"ref": INVICTI_TOKEN_REF}},
+        config={"base_url": INVICTI_BASE, "user_id": "api-user"},
         secrets={"api_token": "synthetic-invicti-token"},
         routes={
             ("GET", "/api/1.0/issues/allissues"): {"status": 200, "json": issues},
@@ -172,8 +169,6 @@ def _nessus_scanner() -> _Scanner:
         config={
             "base_url": NESSUS_BASE,
             "auth_mode": "api_keys",
-            "access_key": {"ref": NESSUS_ACCESS_REF},
-            "secret_key": {"ref": NESSUS_SECRET_REF},
         },
         secrets={"access_key": "synthetic-nessus-access", "secret_key": "synthetic-nessus-secret"},
         routes={
@@ -195,7 +190,7 @@ def _fortify_ssc_scanner() -> _Scanner:
     page["count"] = 1
     return _Scanner(
         kind=FortifySsc.kind,
-        config={"base_url": SSC_BASE, "api_token": {"ref": "fortify-token"}},
+        config={"base_url": SSC_BASE},
         secrets={"api_token": "synthetic-fortify-token"},
         routes={("GET", "/ssc/api/v1/projectVersions/42/issues"): {"status": 200, "json": page}},
         stream="issues",
@@ -223,7 +218,7 @@ def _fortify_fod_scanner() -> _Scanner:
     }
     return _Scanner(
         kind=FortifyFod.kind,
-        config={"base_url": FOD_BASE, "client_id": "client-1", "client_secret": {"ref": "fod-secret"}},
+        config={"base_url": FOD_BASE, "client_id": "client-1"},
         secrets={"client_secret": "synthetic-fod-secret"},
         routes={
             ("POST", "/oauth/token"): {"status": 200, "json": {"access_token": "token-1", "expires_in": 3600}},
@@ -272,7 +267,6 @@ def _mend_scanner() -> _Scanner:
             "base_url": MEND_BASE,
             "api_version": "3.0",
             "email": "api-user@example.test",
-            "user_key": {"ref": "mend-user-key"},
             "org_uuid": MEND_ORG,
         },
         secrets={"user_key": "synthetic-mend-user-key"},
@@ -320,12 +314,7 @@ def _invicti_standard_scanner() -> _Scanner:
 
 
 def _caller(tenant_id: uuid.UUID, name: str = "admin", roles: set[str] | None = None) -> Caller:
-    return Caller(
-        id=name,
-        tenant_id=tenant_id,
-        roles=frozenset(roles or {"admin"}),
-        groups=frozenset({"secops"}),
-    )
+    return caller_for(tenant_id, name, roles)
 
 
 def _services(tmp_path: Path, transport: RouteTransport) -> Any:
@@ -352,15 +341,15 @@ async def _connection(
     config: dict[str, Any],
     secrets: dict[str, str],
 ) -> Any:
+    await ensure_end_user(session, tenant_id)
     return await create_connection(
         session,
-        tenant_id,
+        _caller(tenant_id),
         kind=kind,
         slug=f"{kind}-{uuid.uuid4().hex[:6]}",
         display_name=kind,
         config=config,
         secrets=secrets,
-        caller=_caller(tenant_id),
         registry=CONNECTORS,
         broker=services.broker,
     )
@@ -388,7 +377,6 @@ async def _run_f1(tmp_path: Path, scanner: _Scanner) -> _F1Result:
                 "base_url": JIRA_BASE,
                 "auth_method": "basic",
                 "account_email": JIRA_ACCOUNT,
-                "api_token": {"ref": JIRA_TOKEN_REF},
                 "jql": f"project = {JIRA_KEY}",
             },
             {"api_token": "synthetic-jira-token"},
@@ -468,6 +456,7 @@ async def _run_f1(tmp_path: Path, scanner: _Scanner) -> _F1Result:
         ).scalars().one()
         apply_payload = dict(apply_job.payload_json)
         assert apply_payload["tenant_id"] == str(tenant_id)
+        assert apply_payload["user_id"] == str(user_id_for(tenant_id))
     if scanner.uncertain_create:
         applied = await run_apply_job(apply_payload)
         assert applied["state"] == "outcome_unknown", applied

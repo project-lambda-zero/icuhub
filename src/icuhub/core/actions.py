@@ -22,13 +22,20 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from icuhub.core.audit import append as audit_append
-from icuhub.core.auth_types import Caller
+from icuhub.core.auth_types import Caller, require_direct_caller, require_scope
+from icuhub.core.connections import (
+    connection_execution_caller,
+    execution_caller,
+    get_connection,
+    require_personal_owner,
+)
 from icuhub.core.policy import PolicyInput, effective_outcome, evaluate
 from icuhub.core.queue import Lease, LeaseLost, enqueue, heartbeat
 from icuhub.core.services import get_services
 from icuhub.kit.connector import ActionSpec, Connector
 from icuhub.kit.errors import Conflict, NotFound, PermissionDenied, StalePlan
 from icuhub.kit.types import ActionOutcome, ActionPlan
+from icuhub.storage import consumer as consumer_store
 from icuhub.storage.db import session_scope
 from icuhub.storage.models import (
     ACTION_ACTIVE_STATES,
@@ -145,7 +152,7 @@ async def _schedule_post_action_assessment(session: AsyncSession, request: Actio
     try:
         await trigger_sync(
             session,
-            Caller(id="action-completion", tenant_id=request.tenant_id, roles=frozenset({"system"})),
+            connection_execution_caller(connection, caller_id="action-completion"),
             connection.id,
             stream,
             mode="full",
@@ -244,7 +251,7 @@ async def _transition(
             data={"action": request.action, "connection_id": str(request.connection_id), "state": state},
         ),
     )
-    if state in ("succeeded", "failed", "no_op", "stale_plan", "unverified"):
+    if state in ("succeeded", "failed", "no_op", "stale_plan", "unverified", "revoked"):
         from icuhub.core.evidence_export import _action, _outcome_digest  # noqa: PLC0415
 
         digest = _outcome_digest(_action(request))
@@ -260,7 +267,7 @@ async def _transition(
         )
     if state == "succeeded":
         await _schedule_post_action_assessment(session, request)
-    if state in ("succeeded", "failed", "no_op", "stale_plan", "outcome_unknown", "unverified"):
+    if state in ("succeeded", "failed", "no_op", "stale_plan", "outcome_unknown", "unverified", "revoked"):
         from icuhub.core.tickets import on_action_terminal  # noqa: PLC0415 - tickets builds actions
 
         await on_action_terminal(session, request)
@@ -313,7 +320,9 @@ async def _replay_existing(
         await session.execute(
             select(ActionRequest).where(
                 ActionRequest.tenant_id == caller.tenant_id,
+                ActionRequest.owner_user_id == caller.user_id,
                 ActionRequest.caller_id == caller.id,
+                ActionRequest.connection_id == connection_id,
                 ActionRequest.idempotency_key == idempotency_key,
             )
         )
@@ -375,12 +384,15 @@ async def _admit(
         return replay, False
     request = ActionRequest(
         tenant_id=caller.tenant_id,
+        owner_user_id=require_personal_owner(caller),
         connection_id=connection_id,
         action=action,
         classification=classification,
         args_json=args,
         args_digest=args_digest,
         caller_id=caller.id,
+        initiator_kind=caller.kind,
+        initiator_grant_id=caller.grant_id if caller.kind == "consumer" else None,
         correlation_id=correlation_id,
         idempotency_key=idempotency_key,
         natural_key=natural_key,
@@ -419,7 +431,11 @@ async def submit_action(
     mode: str = "live",
 ) -> ActionRequest:
     """Create (or replay) an action request through plan and policy."""
+    require_scope(caller, "actions:execute")
+    if caller.kind == "consumer" and (caller.grant_id is None or caller.client_id is None):
+        raise PermissionDenied("consumer action requires a grant and client identity")
     services = get_services()
+    connection = await get_connection(session, caller, connection_id)
     args_digest = _digest(args)
     existing = await _replay_existing(
         session,
@@ -427,21 +443,20 @@ async def submit_action(
         action=action,
         args_digest=args_digest,
         idempotency_key=idempotency_key,
-        connection_id=connection_id,
+        connection_id=connection.id,
         natural_key=None,
     )
     if existing is not None:
+        if existing.connection_id != connection.id or existing.owner_user_id != caller.user_id:
+            raise Conflict("idempotency key was already used for another connection")
         return existing
-    connection = await session.get(Connection, connection_id)
-    if connection is None or connection.tenant_id != caller.tenant_id:
-        raise NotFound("connection not found")
     cls = services.runtime._class(connection)
     spec = cls.actions().get(action)
     if spec is None:
         raise NotFound(f"{connection.kind} has no action {action!r}")
     if connection.allowed_operations is not None and action not in connection.allowed_operations:
         raise PermissionDenied(f"action {action!r} is not enabled on this connection")
-    connector = await services.runtime.open(session, caller.tenant_id, connection.id)
+    connector = await services.runtime.open(session, caller, connection.id)
     plan = await _plan(connector, spec, args)
     natural_key = plan.idempotency_key if spec.idempotency == "natural_key" else None
     request, created = await _admit(
@@ -533,7 +548,7 @@ async def submit_action(
         session,
         "actions",
         "apply",
-        {"action_request_id": str(request.id), "tenant_id": str(request.tenant_id)},
+        {"action_request_id": str(request.id), "tenant_id": str(request.tenant_id), "user_id": str(request.owner_user_id)},
         tenant_id=caller.tenant_id,
         dedupe_key=f"{caller.tenant_id}:apply:{request.id}",
     )
@@ -549,6 +564,7 @@ async def decide(
     change_ref: str | None = None,
 ) -> ActionRequest:
     """Approve or reject a pending approval with SoD and expiry checks."""
+    require_direct_caller(caller)
     approval = await session.get(Approval, approval_id)
     if approval is None or approval.tenant_id != caller.tenant_id:
         raise NotFound("approval not found")
@@ -582,7 +598,7 @@ async def decide(
             session,
             "actions",
             "apply",
-            {"action_request_id": str(request.id), "tenant_id": str(request.tenant_id)},
+            {"action_request_id": str(request.id), "tenant_id": str(request.tenant_id), "user_id": str(request.owner_user_id)},
             tenant_id=caller.tenant_id,
             dedupe_key=f"{caller.tenant_id}:apply:{request.id}",
         )
@@ -653,7 +669,7 @@ async def _enqueue_reconcile(
         session,
         "actions",
         "reconcile",
-        {"action_request_id": str(request.id), "tenant_id": str(request.tenant_id)},
+        {"action_request_id": str(request.id), "tenant_id": str(request.tenant_id), "user_id": str(request.owner_user_id)},
         tenant_id=request.tenant_id,
         run_at=run_at,
         dedupe_key=dedupe_key,
@@ -692,15 +708,103 @@ async def run_apply_job(payload: dict[str, Any], lease: Any = None) -> dict[str,
         await asyncio.gather(renewer, return_exceptions=True)
 
 
+async def _deferred_execution_caller(
+    session: AsyncSession, request: ActionRequest, system_caller: Caller
+) -> Caller:
+    if request.initiator_kind != "consumer":
+        return system_caller
+    if request.initiator_grant_id is None:
+        raise PermissionDenied("consumer action has no durable grant")
+    authorization = await consumer_store.consumer_action_authorization(
+        request.id, datetime.now(UTC), session=session
+    )
+    if (
+        authorization is None
+        or authorization.tenant_id != request.tenant_id
+        or authorization.user_id != request.owner_user_id
+        or authorization.grant_id != request.initiator_grant_id
+        or request.connection_id not in authorization.connection_ids
+    ):
+        raise PermissionDenied("consumer action authorization is no longer active")
+    caller = Caller(
+        id=request.caller_id,
+        tenant_id=authorization.tenant_id,
+        user_id=authorization.user_id,
+        kind="consumer",
+        client_id=authorization.client_id,
+        grant_id=authorization.grant_id,
+        audience="icuhub-api",
+        scopes=frozenset(authorization.scopes),
+        connection_ids=authorization.connection_ids,
+    )
+    require_scope(caller, "actions:execute")
+    return caller
+
+
+async def _recheck_current_consumer_policy(
+    session: AsyncSession,
+    request: ActionRequest,
+    caller: Caller,
+    connection: Connection,
+    spec: ActionSpec,
+    services: Any,
+    plan_hash: str,
+) -> None:
+    if request.initiator_kind != "consumer":
+        return
+    policy_input = PolicyInput(
+        caller=caller,
+        connection_id=connection.id,
+        connection_kind=connection.kind,
+        operation=request.action,
+        classification=spec.classification,  # type: ignore[arg-type]
+        egress_class=connection.egress_class,
+        args=request.args_json,
+        mode=request.mode,  # type: ignore[arg-type]
+    )
+    rules = list(
+        (
+            await session.execute(select(PolicyRule).where(PolicyRule.tenant_id == request.tenant_id))
+        ).scalars().all()
+    )
+    decision = evaluate(rules, policy_input)
+    tenant = await session.get(Tenant, request.tenant_id)
+    outcome = effective_outcome(
+        decision,
+        policy_input,
+        deployment_switch=services.settings.automation_enabled,
+        tenant_switch=bool(tenant and tenant.automation_enabled),
+    )
+    if outcome == "execute":
+        return
+    if outcome == "pending_approval":
+        approved = await session.scalar(
+            select(Approval.id).where(
+                Approval.action_request_id == request.id,
+                Approval.decision == "approved",
+                Approval.plan_hash == plan_hash,
+            )
+        )
+        if approved is not None:
+            return
+    raise PermissionDenied("current policy no longer authorizes the deferred action")
+
+
+async def _revoked_apply(session: AsyncSession, request: ActionRequest) -> dict[str, Any]:
+    await _transition(session, request, "revoked", caller_id="worker", error_class="AuthorizationRevoked")
+    return {"state": "revoked", "error": "AuthorizationRevoked"}
+
+
 async def _run_apply_job(payload: dict[str, Any]) -> dict[str, Any]:
     """Run the durable apply state machine without owning lease renewal."""
     services = get_services()
     request_id = uuid.UUID(payload["action_request_id"])
-    tenant_id = uuid.UUID(payload["tenant_id"])
+    system_caller = execution_caller(payload, caller_id="action-worker")
+    tenant_id = system_caller.tenant_id
     # Block A: plan, verify the stored plan hash, and commit the `executing` claim before any vendor write.
-    async with session_scope(tenant_id) as session:
+    async with session_scope(tenant_id, user_id=system_caller.user_id) as session:
         request = await session.get(ActionRequest, request_id)
-        if request is None:
+        if request is None or request.owner_user_id != system_caller.user_id:
             return {"skipped": True}
         if request.state == "executing":
             # A prior attempt committed the claim but recorded no outcome; the vendor send may already have happened.
@@ -713,10 +817,19 @@ async def _run_apply_job(payload: dict[str, Any]) -> dict[str, Any]:
         if stored_plan is None:
             await _transition(session, request, "failed", caller_id="worker", error_class="MissingStoredPlan")
             return {"state": "failed", "error": "MissingStoredPlan"}
-        connection = await session.get(Connection, request.connection_id)
-        cls = services.runtime._class(connection)
-        spec = cls.actions()[request.action]
-        connector = await services.runtime.open(session, request.tenant_id, request.connection_id)
+        try:
+            caller = await _deferred_execution_caller(session, request, system_caller)
+            connection = await get_connection(session, caller, request.connection_id)
+            cls = services.runtime._class(connection)
+            spec = cls.actions()[request.action]
+            await _recheck_current_consumer_policy(
+                session, request, caller, connection, spec, services, stored_plan.plan_hash
+            )
+            connector = await services.runtime.open(session, caller, request.connection_id)
+        except (NotFound, PermissionDenied):
+            if request.initiator_kind != "consumer":
+                raise
+            return await _revoked_apply(session, request)
         try:
             fresh = await _plan(connector, spec, request.args_json)
         except StalePlan:
@@ -730,11 +843,21 @@ async def _run_apply_job(payload: dict[str, Any]) -> dict[str, Any]:
             return {"state": "stale_plan"}
         await _transition(session, request, "executing", caller_id="worker")
     # Block B: the claim is durable; reopen the connector on this session so secrets resolve against it.
-    async with session_scope(tenant_id) as session:
+    async with session_scope(tenant_id, user_id=system_caller.user_id) as session:
         request = await session.get(ActionRequest, request_id)
-        if request is None or request.state != "executing":
+        if request is None or request.state != "executing" or request.owner_user_id != system_caller.user_id:
             return {"skipped": True}
-        connector = await services.runtime.open(session, request.tenant_id, request.connection_id)
+        try:
+            caller = await _deferred_execution_caller(session, request, system_caller)
+            connection = await get_connection(session, caller, request.connection_id)
+            connector = await services.runtime.open(session, caller, request.connection_id)
+            await _recheck_current_consumer_policy(
+                session, request, caller, connection, spec, services, fresh.plan_hash
+            )
+        except (NotFound, PermissionDenied):
+            if request.initiator_kind != "consumer":
+                raise
+            return await _revoked_apply(session, request)
         try:
             outcome: ActionOutcome = await getattr(connector, spec.apply.__name__)(fresh)
         except StalePlan:
@@ -792,17 +915,22 @@ async def run_reconcile_job(payload: dict[str, Any], lease: Any = None) -> dict[
     """
     services = get_services()
     request_id = uuid.UUID(payload["action_request_id"])
-    async with session_scope(uuid.UUID(payload["tenant_id"])) as session:
+    caller = execution_caller(payload, caller_id="action-reconciler")
+    async with session_scope(caller.tenant_id, user_id=caller.user_id) as session:
         request = await session.get(ActionRequest, request_id)
-        if request is None or request.state not in ("accepted_async", "outcome_unknown"):
+        if (
+            request is None
+            or request.state not in ("accepted_async", "outcome_unknown")
+            or request.owner_user_id != caller.user_id
+        ):
             return {"skipped": True}
-        connection = await session.get(Connection, request.connection_id)
+        connection = await get_connection(session, caller, request.connection_id)
         cls = services.runtime._class(connection)
         spec = cls.actions()[request.action]
         if spec.reconcile is None:
             await _transition(session, request, "unverified", caller_id="worker", error_class="NoReconciliationPath")
             return {"state": "unverified"}
-        connector = await services.runtime.open(session, request.tenant_id, request.connection_id)
+        connector = await services.runtime.open(session, caller, request.connection_id)
         stored = await session.get(ActionPlanRow, request.id)
         plan = ActionPlan(
             action=request.action,

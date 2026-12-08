@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from icuhub.core import audit as audit_chain
 from icuhub.core.auth_types import Caller
+from icuhub.core.connections import owner_predicates
 from icuhub.settings import get_settings
 from icuhub.storage.models import (
     ActionPlanRow,
@@ -33,6 +34,7 @@ from icuhub.storage.models import (
     Finding,
     PolicyRule,
     RawBatch,
+    RawBatchTombstone,
     Tenant,
     TicketLink,
 )
@@ -224,7 +226,7 @@ def _connection(row: Connection) -> dict[str, Any]:
     }
 
 
-def _raw_batch(row: RawBatch) -> dict[str, Any]:
+def _raw_batch(row: RawBatch | RawBatchTombstone) -> dict[str, Any]:
     return {
         "id": _uuid(row.id),
         "connection_id": _uuid(row.connection_id),
@@ -567,6 +569,19 @@ async def export_evidence_bundle(
         if raw_ids
         else []
     )
+    live_raw_ids = {row.id for row in raw_batches}
+    tombstone_ids = raw_ids - live_raw_ids
+    tombstones = (
+        await _rows(
+            session,
+            select(RawBatchTombstone)
+            .where(RawBatchTombstone.tenant_id == tenant_id, RawBatchTombstone.id.in_(tombstone_ids))
+            .order_by(RawBatchTombstone.id),
+        )
+        if tombstone_ids
+        else []
+    )
+    raw_batches = sorted([*raw_batches, *tombstones], key=lambda row: row.id)
     file_imports = (
         await _rows(
             session,
@@ -583,7 +598,11 @@ async def export_evidence_bundle(
         await _rows(
             session,
             select(Connection)
-            .where(Connection.tenant_id == tenant_id, Connection.id.in_(connection_ids))
+            .where(
+                Connection.tenant_id == tenant_id,
+                Connection.id.in_(connection_ids),
+                *(owner_predicates(caller) if caller.user_id is not None else ()),
+            )
             .order_by(Connection.id),
         )
         if connection_ids

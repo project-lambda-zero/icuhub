@@ -7,13 +7,15 @@ secret material itself never lives in settings.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from icuhub.kit.types import SecretRef
 
@@ -29,6 +31,7 @@ _SECRET_REF_FIELDS = frozenset(
         "smtp_password_ref",
     }
 )
+_JSON_FIELDS = frozenset({"consumer_oauth_client_redirect_uris", "consumer_oauth_client_scopes"})
 
 
 class Settings(BaseModel):
@@ -43,6 +46,7 @@ class Settings(BaseModel):
     webhook_max_body_bytes: int = Field(default=10485760, ge=1)
     webhook_rotation_window_s: int = Field(default=300, ge=0)
     public_base_url: str | None = None
+    aila_origin: str | None = None
     evidence_signing_key_file: Path | None = None
     evidence_verification_key_file: Path | None = None
 
@@ -65,11 +69,44 @@ class Settings(BaseModel):
     oidc_audience: str | None = None
     oidc_jwks_url: str | None = None
 
+    consumer_oauth_enabled: bool = False
+    consumer_oauth_issuer: str | None = None
+    consumer_oauth_signing_key_file: Path | None = None
+    consumer_oauth_token_ttl_seconds: int = Field(default=300, ge=1, le=300)
+    consumer_oauth_grant_ttl_seconds: int = Field(default=2592000, ge=300)
+    consumer_oauth_authorization_ttl_seconds: int = Field(default=600, ge=1)
+    consumer_oauth_code_ttl_seconds: int = Field(default=300, ge=1, le=300)
+    consumer_oauth_client_id: str | None = None
+    consumer_oauth_client_display_name: str | None = None
+    consumer_oauth_client_secret_file: Path | None = None
+    consumer_oauth_client_redirect_uris: tuple[str, ...] = ()
+    consumer_oauth_client_scopes: tuple[str, ...] = ()
+
     smtp_host: str | None = None
     smtp_port: int | None = None
     smtp_from: str | None = None
     smtp_username_ref: SecretRef | None = None
     smtp_password_ref: SecretRef | None = None
+
+    @field_validator("aila_origin")
+    @classmethod
+    def _exact_aila_origin(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme not in {"https", "http"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("AILA origin must be an exact HTTP(S) origin without credentials, path, query, or fragment")
+        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("plain HTTP AILA origins are limited to loopback development hosts")
+        return value.rstrip("/")
 
 
 def _read_environment(environ: Mapping[str, str]) -> dict[str, object]:
@@ -79,7 +116,13 @@ def _read_environment(environ: Mapping[str, str]) -> dict[str, object]:
         raw = environ.get(f"{ENV_PREFIX}{name.upper()}")
         if not raw:
             continue
-        values[name] = SecretRef(ref=raw) if name in _SECRET_REF_FIELDS else raw
+        if name in _JSON_FIELDS:
+            try:
+                values[name] = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"ICUHUB_{name.upper()} must be a JSON array") from exc
+        else:
+            values[name] = SecretRef(ref=raw) if name in _SECRET_REF_FIELDS else raw
     return values
 
 

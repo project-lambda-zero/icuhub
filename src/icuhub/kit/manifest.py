@@ -72,7 +72,7 @@ def build_manifest(cls: type[Connector]) -> dict[str, Any]:
     streams = cls.streams()
     mappers = cls.mappers()
     record_types = sorted({spec.record_type for spec in streams.values() if spec.record_type is not None})
-    return {
+    manifest = {
         "format_version": _FORMAT_VERSION,
         "kind": cls.kind,
         "version": cls.version,
@@ -132,6 +132,13 @@ def build_manifest(cls: type[Connector]) -> dict[str, Any]:
         ],
         "record_types": record_types,
     }
+    adapter = getattr(cls, "vendor_oauth", None)
+    if adapter is not None:
+        scopes = getattr(adapter, "scopes", None)
+        if not isinstance(scopes, tuple) or not scopes or any(not isinstance(scope, str) or not scope for scope in scopes):
+            raise TypeError(f"{cls.__name__}: vendor_oauth.scopes must be a non-empty tuple of strings")
+        manifest["enrollment"] = {"oauth": {"supported": True, "scopes": list(scopes)}}
+    return manifest
 
 
 def render_manifest(cls: type[Connector]) -> str:

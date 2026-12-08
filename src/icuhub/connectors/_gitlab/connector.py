@@ -10,7 +10,7 @@ from __future__ import annotations
 import io
 import zipfile
 from typing import Any, ClassVar, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel
 
@@ -29,6 +29,7 @@ from icuhub.connectors._gitlab.models import (
     PublishSecurityReportArtifactArgs,
     VendorResult,
 )
+from icuhub.connectors._gitlab.oauth import GitLabOAuthAdapter
 from icuhub.connectors._gitlab.webhooks import EVENT_TYPES, GitLabWebhookParser, RotatingStandardWebhooks
 from icuhub.kit import (
     AuthStrategy,
@@ -39,6 +40,7 @@ from icuhub.kit import (
     HeaderToken,
     HealthReport,
     NotFound,
+    OAuth2RefreshToken,
     StreamRecord,
     VendorContractError,
     WebhookDelivery,
@@ -49,6 +51,14 @@ from icuhub.kit import (
 from icuhub.kit.connector import webhook
 from icuhub.kit.errors import BudgetExhausted, ConnectorError, PermissionDenied
 from icuhub.kit.paginate import link_header_pages
+from icuhub.kit.source import (
+    SOURCE_ARCHIVE_OPERATION,
+    SourceArchive,
+    SourceArchiveMetadata,
+    SourceArchiveRequest,
+    build_source_archive,
+    parse_repository,
+)
 
 __all__ = ["PLAN_NEEDS_TARGET", "ULTIMATE_CAPABILITIES", "ULTIMATE_PLAN", "GitLabConnectorBase"]
 
@@ -88,6 +98,18 @@ ULTIMATE_CAPABILITIES = ("CodeScanningSink", "FindingSource")
 PLAN_NEEDS_TARGET = "PlanNeedsPublicationTarget"
 
 
+def _commit_id(body: Any) -> str:
+    record = body[0] if isinstance(body, list) and len(body) == 1 and isinstance(body[0], dict) else None
+    value = record.get("id") if record is not None else None
+    if (
+        not isinstance(value, str)
+        or len(value) not in (40, 64)
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
+        raise VendorContractError("GitLab commit resolution must return one full hexadecimal id")
+    return value
+
+
 def _list_items(body: Any) -> list[dict[str, Any]]:
     if not isinstance(body, list):
         raise VendorContractError("GitLab list response is not a JSON array")
@@ -98,7 +120,8 @@ class GitLabConnectorBase(Connector):
     """GitLab REST, governed actions, and Standard Webhooks shared by both editions."""
 
     version: ClassVar[str] = "0.1.0"
-    auth_modes: ClassVar[tuple[str, ...]] = ("HeaderToken", "BearerToken")
+    vendor_oauth: ClassVar[GitLabOAuthAdapter] = GitLabOAuthAdapter()
+    auth_modes: ClassVar[tuple[str, ...]] = ("HeaderToken", "BearerToken", "OAuth2RefreshToken")
     capabilities: ClassVar[tuple[str, ...]] = ("SourceControl", "CodeScanningSink", "FindingSource")
 
     _current_user_id: int | None = None
@@ -179,6 +202,27 @@ class GitLabConnectorBase(Connector):
 
     async def build_auth(self) -> AuthStrategy:
         config = self._config()
+        if config.auth_method == "oauth2_authorization_code":
+            if not config.client_id or config.client_secret is None:
+                raise ConfigError("GitLab OAuth requires client_id and client_secret")
+            raw_client = await self.ctx.secrets.resolve(config.client_secret)
+            try:
+                client_secret = raw_client.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ConfigError("GitLab OAuth client secret must be UTF-8") from exc
+            coordinator_factory = getattr(self.ctx.secrets, "oauth_refresh_coordinator", None)
+            if coordinator_factory is None:
+                raise ConfigError("GitLab OAuth requires completed enrollment and runtime refresh coordination")
+            return OAuth2RefreshToken(
+                token_url=self.vendor_oauth.provider(config).token_url,
+                client_id=config.client_id,
+                client_secret=client_secret,
+                coordinator=coordinator_factory(),
+                token_payload="form",
+                allow_plain_http_loopback=config.allow_plain_http_loopback,
+            )
+        if config.access_token is None:
+            raise ConfigError("GitLab access token is required for this auth method")
         raw = await self.ctx.secrets.resolve(config.access_token)
         try:
             value = raw.decode("utf-8")
@@ -190,6 +234,30 @@ class GitLabConnectorBase(Connector):
             return BearerToken(value)
         header = "JOB-TOKEN" if config.auth_method == "job_token" else "PRIVATE-TOKEN"
         return HeaderToken(header, value)
+
+    @operation(
+        SOURCE_ARCHIVE_OPERATION,
+        input_model=SourceArchiveRequest,
+        output_model=SourceArchiveMetadata,
+        capability="SourceControl",
+        binary=True,
+    )
+    async def source_archive(self, args: SourceArchiveRequest) -> SourceArchive:
+        """Materialize one commit through GitLab's native bounded repository archive API."""
+        repository = parse_repository(args.repository, "gitlab")
+        project = quote(repository, safe="")
+        params: dict[str, Any] = {"per_page": 1}
+        if args.ref is not None:
+            params["ref_name"] = args.ref
+        commits = await self._get(f"/projects/{project}/repository/commits", params)
+        resolved_ref = _commit_id(commits)
+        response = await self.http.stream_download_result(
+            "GET",
+            f"/projects/{project}/repository/archive.zip",
+            params={"sha": resolved_ref},
+            max_bytes=self._config().max_export_bytes,
+        )
+        return build_source_archive(response.content, resolved_ref=resolved_ref, repository=repository)
 
     async def check(self) -> HealthReport:
         capabilities: dict[str, CapabilityHealth] = {}

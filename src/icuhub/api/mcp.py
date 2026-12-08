@@ -2,8 +2,8 @@
 
 Tool names are ``<connection.slug>.<operation>``. Reads map to ``run_operation``; writes map
 to ``submit_action`` and return ``pending_approval`` as a normal result, not an error.
-Authentication runs at the HTTP layer before the session manager sees a request, and again
-for every message from the request headers the transport attaches to the handler context.
+Authentication consumes one consumer token at the HTTP ingress and the handler reuses
+that request-scoped caller for the message (including the transport's visibility check).
 """
 
 from __future__ import annotations
@@ -20,11 +20,12 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from icuhub.api.auth import authenticate
+from icuhub.api.auth import MCP_CALLER_SCOPE_KEY
 from icuhub.api.problems import AuthenticationError
 from icuhub.connectors import CONNECTORS
 from icuhub.core.actions import submit_action
 from icuhub.core.auth_types import Caller
+from icuhub.core.connections import list_connections, owner_predicates, require_personal_owner
 from icuhub.core.policy import PolicyInput, effective_outcome, evaluate
 from icuhub.core.services import get_services
 from icuhub.kit.connector import Connector
@@ -35,6 +36,8 @@ __all__ = ["build_session_manager"]
 
 SERVER_NAME = "icuhub"
 SERVER_VERSION = "0.1.0"
+CONSUMER_READ_SCOPE = "connections:read"
+CONSUMER_WRITE_SCOPE = "actions:execute"
 
 
 def build_session_manager() -> StreamableHTTPSessionManager:
@@ -56,11 +59,13 @@ def _split_tool(name: str) -> tuple[str, str] | None:
 
 
 async def _caller(ctx: ServerRequestContext[Any]) -> Caller:
-    """Reauthenticate from the HTTP headers attached to this message."""
+    """Reuse the caller consumed once by the MCP HTTP ingress for this request."""
     request = ctx.request
-    if request is None:
-        raise AuthenticationError()
-    return await authenticate(dict(request.headers))
+    caller = request.scope.get(MCP_CALLER_SCOPE_KEY) if request is not None else None
+    if not isinstance(caller, Caller) or caller.kind != "consumer" or caller.audience != "icuhub-mcp":
+        raise AuthenticationError("MCP requires a fresh icuhub-mcp consumer token")
+    require_personal_owner(caller)
+    return caller
 
 
 async def _rules_and_switches(session: AsyncSession, caller: Caller) -> tuple[list[PolicyRule], bool, bool]:
@@ -91,24 +96,35 @@ def _tool_for(slug: str, name: str, spec: Any, read: bool) -> types.Tool:
     )
 
 
+def _json_operations(cls: type[Connector]) -> dict[str, Any]:
+    """Only JSON-safe reads are MCP tools; binary archives remain dedicated REST operations."""
+    return {name: spec for name, spec in cls.operations().items() if not spec.binary}
+
+
 async def _list_tools(
     ctx: ServerRequestContext[Any], params: types.PaginatedRequestParams | None
 ) -> types.ListToolsResult:
     caller = await _caller(ctx)
     tools: list[types.Tool] = []
-    async with session_scope(caller.tenant_id) as session:
+    async with session_scope(caller.tenant_id, user_id=caller.user_id) as session:
         rules, deployment, tenant_on = await _rules_and_switches(session, caller)
-        connections = (
-            await session.execute(select(Connection).where(Connection.tenant_id == caller.tenant_id))
-        ).scalars().all()
+        connections = await list_connections(session, caller)
         for connection in connections:
             if connection.status != "active":
                 continue
             cls: type[Connector] | None = CONNECTORS.get(connection.kind)
             if cls is None:
                 continue
-            specs = [(n, s, True) for n, s in cls.operations().items()]
-            specs += [(n, s, False) for n, s in cls.actions().items()]
+            specs = [
+                (n, s, True)
+                for n, s in _json_operations(cls).items()
+                if caller.kind != "consumer" or caller.has_scope(CONSUMER_READ_SCOPE)
+            ]
+            specs += [
+                (n, s, False)
+                for n, s in cls.actions().items()
+                if caller.kind != "consumer" or caller.has_scope(CONSUMER_WRITE_SCOPE)
+            ]
             for name, spec, read in specs:
                 if connection.allowed_operations is not None and name not in connection.allowed_operations:
                     continue
@@ -149,10 +165,10 @@ async def _call_tool(ctx: ServerRequestContext[Any], params: types.CallToolReque
     meta = params.meta or {}
     idempotency_key = meta.get("idempotency_key") if isinstance(meta, dict) else None
 
-    async with session_scope(caller.tenant_id) as session:
+    async with session_scope(caller.tenant_id, user_id=caller.user_id) as session:
         row = (
             await session.execute(
-                select(Connection).where(Connection.tenant_id == caller.tenant_id, Connection.slug == slug)
+                select(Connection).where(Connection.slug == slug, *owner_predicates(caller))
             )
         ).scalar_one_or_none()
         if row is None or row.status != "active":
@@ -161,10 +177,15 @@ async def _call_tool(ctx: ServerRequestContext[Any], params: types.CallToolReque
         if cls is None:
             return _error("connector kind not registered")
         services = get_services()
-        if name in cls.operations():
+        operations = _json_operations(cls)
+        if name in operations:
+            if caller.kind == "consumer" and not caller.has_scope(CONSUMER_READ_SCOPE):
+                return _error("consumer token lacks the connections:read scope")
             result = await services.runtime.run_operation(session, caller, row.id, name, args)
             return _ok({"result": result})
         if name in cls.actions():
+            if caller.kind == "consumer" and not caller.has_scope(CONSUMER_WRITE_SCOPE):
+                return _error("consumer token lacks the actions:execute scope")
             if not idempotency_key:
                 return _error("actions require meta.idempotency_key")
             cid = header_cid or str(uuid.uuid4())

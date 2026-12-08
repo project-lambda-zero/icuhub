@@ -87,14 +87,22 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: archive-tmp
+              mountPath: /tmp/archive
             - name: openbao-token
               mountPath: /var/run/icuhub/runtime
               readOnly: true
             - name: evidence-keys
               mountPath: /var/run/icuhub/evidence
               readOnly: true
+            - name: consumer-oauth
+              mountPath: /var/run/icuhub/consumer
+              readOnly: true
       volumes:
         - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: archive-tmp
           emptyDir:
             sizeLimit: 256Mi
         - name: openbao-token
@@ -114,3 +122,14 @@ spec:
                 path: signing-key.pem
               - key: verification-key.pem
                 path: verification-key.pem
+        - name: consumer-oauth
+          secret:
+            secretName: icuhub-consumer-oauth
+            # Optional only so the default disabled profile can start. Enabling consumer OAuth requires both files.
+            optional: true
+            defaultMode: 288
+            items:
+              - key: signing-key.pem
+                path: signing-key.pem
+              - key: client-secret
+                path: client-secret

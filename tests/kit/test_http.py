@@ -244,26 +244,59 @@ def test_unexpected_status_is_a_contract_error_and_redirects_are_not_followed() 
     assert len(calls) == 1
 
 
-def test_unexpected_error_body_is_truncated_in_the_message() -> None:
+def test_unexpected_error_body_never_enters_the_message() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(418, content=b"y" * 2000)
 
     with pytest.raises(VendorContractError) as info:
         _send(handler, "GET", "/resource")
 
-    message = str(info.value)
-    assert "y" * 512 in message
-    assert "y" * 513 not in message
+    assert str(info.value) == f"GET {BASE}/resource returned unexpected status 418"
+    assert "y" not in str(info.value)
 
 
-def test_authorization_value_echoed_in_an_error_body_is_redacted() -> None:
+def test_authorization_value_echoed_in_an_error_body_is_not_included() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(418, content=f"echo: {request.headers['authorization']}".encode())
 
     with pytest.raises(VendorContractError) as info:
         _send(handler, "GET", "/resource")
 
+    assert str(info.value) == f"GET {BASE}/resource returned unexpected status 418"
     assert TOKEN not in str(info.value)
+
+
+def test_error_status_has_only_query_stripped_origin_and_path() -> None:
+    user_key = "mend-user-key-canary"
+    org_token = "mend-org-token-canary"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        reflected = f"{request.url.query.decode()} {request.content.decode()} {request.headers['x-explicit-key']}"
+        return httpx2.Response(418, text=reflected)
+
+    http = _http(handler)
+
+    async def go() -> None:
+        try:
+            await http.request(
+                "POST",
+                "/login",
+                params={"userKey": user_key},
+                json={"orgToken": org_token},
+                headers={"X-Explicit-Key": user_key},
+                idempotency="non_idempotent",
+                authenticate=False,
+            )
+        finally:
+            await http.aclose()
+
+    with pytest.raises(VendorContractError) as info:
+        asyncio.run(go())
+    message = str(info.value)
+    assert message == f"POST {BASE}/login returned unexpected status 418"
+    assert user_key not in message
+    assert org_token not in message
+    assert "?" not in message
 
 
 # --- non-idempotent safety ------------------------------------------------

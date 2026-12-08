@@ -104,6 +104,30 @@ spec:
         - protocol: TCP
           port: 8200
 ---
+# Only the migration stage that can cross 0007 may reach OpenBao. Mapping and later stages have no token or egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-openbao-migration-rewrap-egress
+  namespace: icuhub
+  labels:
+    app.kubernetes.io/part-of: icuhub
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: migrate
+      app.kubernetes.io/rewrap-credentials: "true"
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openbao
+      ports:
+        - protocol: TCP
+          port: 8200
+---
 # Outbox relay only: the worker publishes outbox batches (--relay). The API does not publish to Kafka.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

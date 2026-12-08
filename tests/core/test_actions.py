@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -12,19 +12,24 @@ from sqlalchemy import select
 
 from icuhub.core.actions import decide, run_apply_job, run_reconcile_job, submit_action
 from icuhub.core.audit import verify_chain
+from icuhub.core.auth_types import Caller
 from icuhub.core.evidence_export import _action, _outcome_digest
 from icuhub.core.queue import claim, complete
 from icuhub.kit.errors import Conflict, PermissionDenied
+from icuhub.kit.types import ActionPlan
+from icuhub.storage.consumer_models import ConsumerClient, ConsumerGrant, ConsumerGrantConnection
 from icuhub.storage.db import session_scope
 from icuhub.storage.models import (
     ActionRequest,
     Approval,
+    Connection,
     CorrelationCase,
     EvidenceItem,
     Job,
+    PolicyRule,
     Tenant,
 )
-from tests.core.helpers import caller_for, make_services, new_connection, vendor_transport
+from tests.core.helpers import caller_for, make_services, new_connection, user_id_for, vendor_transport
 from tests.core.sample.connector import SampleTracker
 
 
@@ -41,6 +46,26 @@ async def _new_tracker(services: Any, tenant_id: uuid.UUID) -> Any:
         session.add(Tenant(id=tenant_id, slug=_tenant_slug(tenant_id), display_name="T"))
         await session.flush()
         return await new_connection(session, services, tenant_id, kind="sample_tracker_core")
+
+
+def test_volatile_preconditions_do_not_change_approval_hash() -> None:
+    def plan(resource_version: str, window_start: str) -> ActionPlan:
+        return ActionPlan(
+            action="instantiate_buildconfig",
+            target_ref="/apis/build.openshift.io/v1/namespaces/orders/buildconfigs/web",
+            diff={"last_version": {"from": 4, "to": 5}},
+            preconditions={"resource_version": resource_version, "window_start": window_start},
+            idempotency_key="build-key",
+            changed=True,
+            request={"method": "POST", "path": "/instantiate"},
+            volatile_preconditions=("window_start",),
+        )
+
+    first = plan("7", "2026-01-01T00:00:00+00:00")
+    later = plan("7", "2026-01-01T00:00:01+00:00")
+    assert first.preconditions["window_start"] != later.preconditions["window_start"]
+    assert first.plan_hash == later.plan_hash
+    assert first.plan_hash != plan("8", "2026-01-01T00:00:00+00:00").plan_hash
 
 
 def test_full_approval_flow_and_audit(tmp_path: Any, clean_database: None) -> None:
@@ -83,7 +108,7 @@ def test_full_approval_flow_and_audit(tmp_path: Any, clean_database: None) -> No
             await decide(session, caller_for(tenant_id, "approver", roles={"approver"}), approval.id, "approved")
             assert request.state == "approved"
         async with session_scope(tenant_id) as session:
-            outcome = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id)})
+            outcome = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
             assert outcome["state"] == "succeeded"
             from icuhub.storage.models import ActionRequest  # noqa: PLC0415
 
@@ -148,7 +173,7 @@ def test_no_op_stale_plan_and_unknown_reconcile(tmp_path: Any, clean_database: N
             await decide(session, caller_for(tenant_id, "approver", roles={"approver"}), approval.id, "approved")
             state["issues"].append({"key": "ISSUE-2", "route_key": "rk-stale"})
         async with session_scope(tenant_id) as session:
-            outcome = await run_apply_job({"action_request_id": str(stale.id), "tenant_id": str(tenant_id)})
+            outcome = await run_apply_job({"action_request_id": str(stale.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
             assert outcome["state"] == "stale_plan"
         state["issues"].clear()
         async with session_scope(tenant_id) as session:
@@ -167,13 +192,13 @@ def test_no_op_stale_plan_and_unknown_reconcile(tmp_path: Any, clean_database: N
             ).scalar_one()
             await decide(session, caller_for(tenant_id, "approver", roles={"approver"}), approval.id, "approved")
         async with session_scope(tenant_id) as session:
-            outcome = await run_apply_job({"action_request_id": str(unknown.id), "tenant_id": str(tenant_id)})
+            outcome = await run_apply_job({"action_request_id": str(unknown.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
             assert outcome["state"] == "outcome_unknown"
         async with session_scope(tenant_id) as session:
-            pending = await run_reconcile_job({"action_request_id": str(unknown.id), "tenant_id": str(tenant_id)})
+            pending = await run_reconcile_job({"action_request_id": str(unknown.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
             assert pending["state"] == "outcome_unknown"
             state["issues"].append({"key": "ISSUE-9", "route_key": "rk-unknown"})
-            resolved = await run_reconcile_job({"action_request_id": str(unknown.id), "tenant_id": str(tenant_id)})
+            resolved = await run_reconcile_job({"action_request_id": str(unknown.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
             assert resolved["state"] == "succeeded"
 
     asyncio.run(scenario())
@@ -201,7 +226,7 @@ def test_accepted_async_reconciles_without_reapply(tmp_path: Any, clean_database
             ).scalar_one_or_none()
             if approval is not None:
                 await decide(session, caller_for(tenant_id, "approver", roles={"approver"}), approval.id, "approved")
-        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id)}
+        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))}
         async with session_scope(tenant_id) as session:
             applied = await run_apply_job(payload)
             assert applied["state"] == "accepted_async"
@@ -248,7 +273,7 @@ def test_apply_failure_is_terminal_and_never_retried(tmp_path: Any, clean_databa
             ).scalar_one_or_none()
             if approval is not None:
                 await decide(session, caller_for(tenant_id, "approver", roles={"approver"}), approval.id, "approved")
-        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id)}
+        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))}
         async with session_scope(tenant_id) as session:
             failed = await run_apply_job(payload)
             assert failed["state"] == "failed"
@@ -441,7 +466,7 @@ def test_crash_after_vendor_write_reconciles_without_second_create(
                     "approved",
                 )
             assert request.state == "approved"
-        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id)}
+        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))}
         original_apply = SampleTracker.apply_create
 
         async def crash_after_write(connector: Any, plan: Any) -> Any:
@@ -528,7 +553,7 @@ def test_slow_vendor_send_renews_real_queue_lease(
 
         monkeypatch.setattr(SampleTracker, "apply_create", slow_apply)
         outcome = await run_apply_job(
-            {"action_request_id": str(request.id), "tenant_id": str(tenant_id)},
+            {"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))},
             lease,
         )
         assert outcome["state"] == "succeeded"
@@ -540,5 +565,135 @@ def test_slow_vendor_send_renews_real_queue_lease(
             persisted = await session.get(ActionRequest, request.id)
             assert persisted.state == "succeeded"
         await complete(lease)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "none",
+        "revoked",
+        "expired",
+        "client_disabled",
+        "grant_scope_removed",
+        "client_scope_removed",
+        "unselected",
+        "connection_paused",
+        "policy_denied",
+    ],
+)
+def test_deferred_consumer_action_rechecks_current_authorization(
+    tmp_path: Any, clean_database: None, mutation: str
+) -> None:
+    async def scenario() -> None:
+        state: dict[str, Any] = {"issues": []}
+        services = _setup(tmp_path, state)
+        tenant_id = uuid.uuid4()
+        connection = await _new_tracker(services, tenant_id)
+        owner_user_id = user_id_for(tenant_id)
+        grant_id = uuid.uuid4()
+        client_id = "deferred-action-consumer"
+        async with session_scope(tenant_id, user_id=owner_user_id) as session:
+            client = ConsumerClient(
+                id=client_id,
+                display_name="Deferred action consumer",
+                secret_hash="0" * 64,
+                redirect_uris=["https://consumer.example.test/callback"],
+                allowed_scopes=["actions:execute"],
+                disabled_at=None,
+            )
+            grant = ConsumerGrant(
+                id=grant_id,
+                tenant_id=tenant_id,
+                user_id=owner_user_id,
+                client_id=client_id,
+                scopes=["actions:execute"],
+                status="active",
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+                revoked_at=None,
+                superseded_at=None,
+            )
+            selection = ConsumerGrantConnection(
+                grant_id=grant_id,
+                connection_id=connection.id,
+                tenant_id=tenant_id,
+                user_id=owner_user_id,
+            )
+            session.add_all((client, grant, selection))
+            await session.flush()
+            consumer = Caller(
+                id=f"consumer:{client_id}:{owner_user_id}",
+                tenant_id=tenant_id,
+                user_id=owner_user_id,
+                kind="consumer",
+                client_id=client_id,
+                grant_id=grant_id,
+                audience="icuhub-api",
+                scopes=frozenset({"actions:execute"}),
+                connection_ids=(connection.id,),
+            )
+            request = await submit_action(
+                session,
+                consumer,
+                connection.id,
+                "create_issue",
+                {"summary": "delegated write", "route_key": f"delegated-{mutation}"},
+                idempotency_key=f"delegated-{mutation}",
+            )
+            assert request.initiator_kind == "consumer"
+            assert request.initiator_grant_id == grant_id
+            approval = (
+                await session.execute(select(Approval).where(Approval.action_request_id == request.id))
+            ).scalar_one()
+            await decide(
+                session,
+                caller_for(tenant_id, "approver", roles={"approver"}),
+                approval.id,
+                "approved",
+            )
+
+            now = datetime.now(UTC)
+            if mutation == "revoked":
+                grant.status = "revoked"
+                grant.revoked_at = now
+            elif mutation == "expired":
+                grant.expires_at = now - timedelta(seconds=1)
+            elif mutation == "client_disabled":
+                client.disabled_at = now
+            elif mutation == "grant_scope_removed":
+                grant.scopes = ["connections:read"]
+            elif mutation == "client_scope_removed":
+                client.allowed_scopes = ["connections:read"]
+            elif mutation == "unselected":
+                await session.delete(selection)
+            elif mutation == "connection_paused":
+                stored_connection = await session.get(Connection, connection.id)
+                stored_connection.status = "paused"
+            elif mutation == "policy_denied":
+                session.add(
+                    PolicyRule(
+                        tenant_id=tenant_id,
+                        priority=0,
+                        name="revoke delegated writes",
+                        match_json={"operations": ["create_issue"]},
+                        decision="deny",
+                    )
+                )
+
+        payload = {
+            "action_request_id": str(request.id),
+            "tenant_id": str(tenant_id),
+            "user_id": str(owner_user_id),
+        }
+        result = await run_apply_job(payload)
+        expected = "succeeded" if mutation == "none" else "revoked"
+        assert result["state"] == expected
+        assert (len(state["issues"]) == 1) is (mutation == "none")
+        async with session_scope(tenant_id, user_id=owner_user_id) as session:
+            persisted = await session.get(ActionRequest, request.id)
+            assert persisted.state == expected
+            if mutation != "none":
+                assert persisted.error_class == "AuthorizationRevoked"
 
     asyncio.run(scenario())

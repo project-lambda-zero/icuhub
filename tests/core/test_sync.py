@@ -22,7 +22,7 @@ from icuhub.storage.models import (
     StreamState,
     Tenant,
 )
-from tests.core.helpers import caller_for, finding, make_services, new_connection, vendor_transport
+from tests.core.helpers import caller_for, finding, make_services, new_connection, user_id_for, vendor_transport
 
 
 async def _setup(tmp_path: Any, state: dict[str, Any]) -> tuple[Any, uuid.UUID, Any]:
@@ -37,7 +37,7 @@ async def _setup(tmp_path: Any, state: dict[str, Any]) -> tuple[Any, uuid.UUID, 
 
 def _payload(tenant_id: uuid.UUID, connection: Any, mode: str = "incremental") -> dict[str, Any]:
     return {
-        "tenant_id": str(tenant_id),
+        "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id)),
         "connection_id": str(connection.id),
         "stream": "findings",
         "mode": mode,
@@ -225,7 +225,7 @@ def test_import_dedupe_and_parse(tmp_path: Any, clean_database: None) -> None:
             duplicate = await submit_import(session, caller_for(tenant_id), connection.id, "sample_report", "r.json", data)
             assert duplicate.id == record.id
         async with session_scope(tenant_id) as session:
-            result = await run_import_job({"file_import_id": str(record.id), "tenant_id": str(tenant_id)})
+            result = await run_import_job({"file_import_id": str(record.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
             assert result["state"] == "done", result
             assert result["findings"] == 2
             stored = await session.get(FileImport, record.id)

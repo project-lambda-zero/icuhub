@@ -24,11 +24,15 @@ FROM python:3.12.10-slim-bookworm AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:${PATH}" \
-    TMPDIR=/tmp
+    TMPDIR=/tmp/archive
 
 COPY --from=builder --chown=10001:0 /opt/venv /opt/venv
 
-RUN chmod 1777 /tmp
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod 1777 /tmp \
+    && install -d -m 0700 -o 10001 -g 0 /tmp/archive
 
 USER 10001:0
 

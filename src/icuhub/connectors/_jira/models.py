@@ -225,11 +225,11 @@ class JiraConfig(ConnectorConfig):
 
 
 class JiraCloudConfig(JiraConfig):
+    base_url: str = "https://api.atlassian.com"
     auth_method: Literal["basic", "oauth2_3lo", "bearer"] = "basic"
     account_email: str | None = None
     api_token: SecretRef | None = None
     access_token: SecretRef | None = None
-    refresh_token: SecretRef | None = None
     client_id: str | None = None
     client_secret: SecretRef | None = None
     cloud_id: str | None = None
@@ -241,11 +241,11 @@ class JiraCloudConfig(JiraConfig):
         if self.auth_method == "bearer" and self.access_token is None:
             raise ValueError("bearer auth requires access_token")
         if self.auth_method == "oauth2_3lo":
-            if not self.cloud_id or not self.client_id or self.client_secret is None or self.refresh_token is None:
-                raise ValueError("oauth2_3lo requires cloud_id, client_id, client_secret, and refresh_token")
-            expected = f"/ex/jira/{self.cloud_id}"
-            if "api.atlassian.com" not in self.base_url or expected not in self.base_url:
-                raise ValueError("oauth2_3lo base_url must use the selected api.atlassian.com cloudId gateway")
+            if not self.cloud_id or not self.client_id or self.client_secret is None:
+                raise ValueError("oauth2_3lo requires an explicit cloud_id, client_id, and client_secret")
+            expected = f"https://api.atlassian.com/ex/jira/{self.cloud_id}"
+            if self.base_url.rstrip("/") not in {"https://api.atlassian.com", expected}:
+                raise ValueError("oauth2_3lo base_url must use api.atlassian.com or its selected cloudId gateway")
         return self
 
 

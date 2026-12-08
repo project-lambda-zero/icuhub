@@ -18,14 +18,19 @@ from fastapi.responses import JSONResponse
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import Response
 from starlette.routing import Route
 
-from icuhub.api.auth import authenticate
+from icuhub.api.auth import MCP_CALLER_SCOPE_KEY, authenticate_mcp
+from icuhub.api.consumer import register_consumer_routes
+from icuhub.api.consumer_auth import provision_consumer_client
 from icuhub.api.hooks import router as hooks_router
 from icuhub.api.mcp import build_session_manager
 from icuhub.api.problems import ProblemError, install_problem_handlers, problem_response
 from icuhub.api.rest import router as rest_router
+from icuhub.api.vendor_oauth_logging import install_vendor_oauth_log_suppression
+from icuhub.settings import get_settings
 from icuhub.storage.db import admin_session
 
 __all__ = ["create_app", "main"]
@@ -49,7 +54,8 @@ class _McpEndpoint:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
-            await authenticate(_headers(scope))
+            caller = await authenticate_mcp(_headers(scope))
+            scope[MCP_CALLER_SCOPE_KEY] = caller
         except ProblemError as exc:
             await problem_response(exc)(scope, receive, send)
             return
@@ -61,6 +67,8 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        if get_settings().consumer_oauth_enabled:
+            await provision_consumer_client()
         async with manager.run():
             yield
 
@@ -72,9 +80,45 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url="/openapi.json",
     )
+    install_vendor_oauth_log_suppression(app)
+    aila_origin = get_settings().aila_origin
+    if aila_origin is not None:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=[aila_origin],
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "Idempotency-Key",
+                "Last-Event-ID",
+                "MCP-Protocol-Version",
+                "MCP-Session-Id",
+                "X-Correlation-Id",
+                "X-ICUHUB-Mode",
+            ],
+            expose_headers=[
+                "Content-Disposition",
+                "MCP-Session-Id",
+                "X-ICUHUB-Repository",
+                "X-ICUHUB-Resolved-Ref",
+                "X-ICUHUB-Sha256",
+            ],
+            max_age=600,
+        )
+
+    @app.middleware("http")
+    async def no_store(request: Any, call_next: Any) -> Response:
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        return response
+
     install_problem_handlers(app)
     app.include_router(rest_router)
     app.include_router(hooks_router)
+    register_consumer_routes(app)
     app.router.routes.append(Route("/mcp", endpoint=_McpEndpoint(manager), include_in_schema=False))
 
     @app.get("/healthz", include_in_schema=False)

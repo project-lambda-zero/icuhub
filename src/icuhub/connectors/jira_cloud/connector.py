@@ -69,6 +69,7 @@ from icuhub.connectors._jira.models import (
     UpdateIssueInput,
 )
 from icuhub.connectors._jira.webhooks import EVENT_TYPES, JiraDeliveryVerifier, parse_jira_delivery
+from icuhub.connectors.jira_cloud.oauth import JiraOAuthAdapter
 from icuhub.connectors.jira_cloud.webhooks import OAuthBearerJwt
 from icuhub.kit.auth import AuthStrategy, BasicAuth, BearerToken, OAuth2RefreshToken
 from icuhub.kit.connector import action, mapper, operation, stream, webhook
@@ -296,6 +297,7 @@ class JiraCloud(JiraBase):
     version: ClassVar[str] = "0.1.0"
     display_name: ClassVar[str] = "Jira Cloud"
     config_model: ClassVar[type[JiraCloudConfig]] = JiraCloudConfig
+    vendor_oauth: ClassVar[JiraOAuthAdapter] = JiraOAuthAdapter()
     auth_modes: ClassVar[tuple[str, ...]] = ("BasicAuth", "OAuth2RefreshToken", "BearerToken")
     capabilities: ClassVar[tuple[str, ...]] = (_CAPABILITY,)
     flows: ClassVar[tuple[str, ...]] = ("F-029", "F-107")
@@ -387,18 +389,15 @@ class JiraCloud(JiraBase):
         if not cfg.client_id:
             raise ConfigError("client_id is required for oauth2_3lo auth")
         client_secret = await self._secret_text(cfg.client_secret, "client_secret")
-        refresh_token = await self._secret_text(cfg.refresh_token, "refresh_token")
+        coordinator_factory = getattr(self.ctx.secrets, "oauth_refresh_coordinator", None)
+        if coordinator_factory is None:
+            raise ConfigError("oauth2_3lo requires completed enrollment and runtime refresh coordination")
         return OAuth2RefreshToken(
             token_url=_ATLASSIAN_TOKEN_URL,
             client_id=cfg.client_id,
             client_secret=client_secret,
-            refresh_token=refresh_token,
-            on_rotate=lambda rotated: self._persist_refresh_token(cfg.refresh_token, rotated),
+            coordinator=coordinator_factory(),
         )
-
-    async def _persist_refresh_token(self, ref: Any, rotated: str) -> None:
-        # Atlassian rotates refresh tokens on every grant; the previous value is dead after this point.
-        await self.ctx.secrets.rotate(ref, rotated.encode("ascii"))
 
     def webhook_verifier(self, secret: bytes) -> JiraDeliveryVerifier:
         """OAuth 2.0 app deliveries carry a bearer JWT signed with the app client secret.

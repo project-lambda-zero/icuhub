@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from typing import Any, ClassVar, Literal
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from pydantic import BaseModel
 
@@ -26,6 +27,15 @@ from icuhub.kit.auth import AuthStrategy, BearerToken, GitHubAppAuth
 from icuhub.kit.connector import action, mapper, operation, stream, webhook
 from icuhub.kit.cursors import SequenceCursor, SnapshotCursor, TimeIdCursor
 from icuhub.kit.errors import AuthFailed, ConfigError, ConnectorError, NotFound, PermissionDenied, VendorContractError
+from icuhub.kit.http import HttpResult
+from icuhub.kit.source import (
+    SOURCE_ARCHIVE_OPERATION,
+    SourceArchive,
+    SourceArchiveMetadata,
+    SourceArchiveRequest,
+    build_source_archive,
+    parse_repository,
+)
 from icuhub.kit.types import (
     CapabilityHealth,
     HealthReport,
@@ -157,6 +167,17 @@ _FINDING_OPERATIONS = frozenset(
     }
 )
 _SECURITY_SINK_OPERATIONS = frozenset({"get_sarif_status"})
+
+
+def _commit_id(body: Any) -> str:
+    value = body.get("sha") if isinstance(body, dict) else None
+    if (
+        not isinstance(value, str)
+        or len(value) not in (40, 64)
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
+        raise VendorContractError("GitHub commit response has no full hexadecimal sha")
+    return value
 
 
 def _principal_id(body: Any, endpoint: str) -> int:
@@ -308,6 +329,71 @@ class GitHubConnectorBase(GitHubBase):
             api_base=self.api_root(),
             clock=self.ctx.clock,
         )
+
+    def _archive_redirect(self, response: HttpResult, repository: str) -> tuple[str, tuple[str, ...], bool]:
+        location = response.headers.get("location")
+        if not location:
+            raise VendorContractError("GitHub archive redirect has no Location header")
+        target = urljoin(response.url, location)
+        parts = urlsplit(target)
+        api = urlsplit(self.api_root())
+        if parts.username is not None or parts.password is not None or parts.fragment:
+            raise VendorContractError("GitHub archive redirect contains forbidden URL components")
+        try:
+            port = parts.port
+        except ValueError as exc:
+            raise VendorContractError("GitHub archive redirect has an invalid port") from exc
+        same_origin = (parts.scheme, parts.hostname, port or (443 if parts.scheme == "https" else 80)) == (
+            api.scheme,
+            api.hostname,
+            api.port or (443 if api.scheme == "https" else 80),
+        )
+        codeload = (
+            self.kind == "github"
+            and parts.scheme == "https"
+            and (parts.hostname or "").lower() == "codeload.github.com"
+            and port in (None, 443)
+        )
+        if not same_origin and not codeload:
+            raise VendorContractError("GitHub archive redirect names an untrusted origin")
+        path_parts = [unquote(part) for part in parts.path.split("/") if part]
+        if path_parts[:2] != repository.split("/"):
+            raise VendorContractError("GitHub archive redirect names a different repository")
+        extra_hosts = () if same_origin else (str(parts.hostname),)
+        return target, extra_hosts, same_origin
+
+    @operation(
+        SOURCE_ARCHIVE_OPERATION,
+        input_model=SourceArchiveRequest,
+        output_model=SourceArchiveMetadata,
+        capability="SourceControl",
+        binary=True,
+    )
+    async def source_archive(self, args: SourceArchiveRequest) -> SourceArchive:
+        """Materialize one commit through GitHub's native bounded ZIP archive API."""
+        repository = parse_repository(args.repository, "github")
+        owner, repo = repository.split("/")
+        repo_path = f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
+        requested_ref = args.ref or "HEAD"
+        commit = await self.request("GET", f"{repo_path}/commits/{quote(requested_ref, safe='')}")
+        resolved_ref = _commit_id(commit.json())
+        response = await self.http.stream_download_result(
+            "GET",
+            self.rest_url(f"{repo_path}/zipball/{resolved_ref}"),
+            max_bytes=self._config().max_download_bytes,
+            headers=self.api_headers(),
+            expected=(200, 302),
+        )
+        if response.status == 302:
+            target, extra_hosts, same_origin = self._archive_redirect(response, repository)
+            response = await self.http.stream_download_result(
+                "GET",
+                target,
+                max_bytes=self._config().max_download_bytes,
+                authenticate=same_origin,
+                extra_hosts=extra_hosts,
+            )
+        return build_source_archive(response.content, resolved_ref=resolved_ref, repository=repository)
 
     @staticmethod
     def _not_evaluated(reason: str) -> CapabilityHealth:

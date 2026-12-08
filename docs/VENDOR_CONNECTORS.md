@@ -8,9 +8,9 @@
 | Inputs | Vendor API documentation, OpenAPI specifications, and vendor and open-source repositories (research 2026-11-07); `CONNECTOR_FRAMEWORK.md`; `BRD.md` section 11; `adr/0010-wave-1-connectors.md`; `HLD.md` section 5.1 |
 | Feeds | ROADMAP P5, P7, P8, P10 |
 
-This document defines, for 21 products, the vendor facts that shape an ICUHUB connector and the connector specification for each connector kind. It covers 23 kind IDs: GitHub, GitLab, Bitbucket, Jira, Confluence, and Invicti each split into separate kinds for edition-specific contracts, and Prisma Cloud and Qualys each carry two profiles under one kind.
+This document defines, for 22 products, the vendor facts that shape an ICUHUB connector and the connector specification for each connector kind. It covers 24 kind IDs: GitHub, GitLab, Bitbucket, Jira, Confluence, and Invicti each split into separate kinds for edition-specific contracts, and Prisma Cloud and Qualys each carry two profiles under one kind.
 
-Section numbers such as "5.3" refer to `CONNECTOR_FRAMEWORK.md`. Waves follow `BRD.md` section 11. Every kind listed here is `core` tier: maintainer-owned, with live acceptance against a vendor sandbox or test tenant before release (`CONNECTOR_FRAMEWORK.md` section 9); a kind without sandbox access cannot release as `core`, which is tracked in section 9 of this document. Facts in sections 3 to 8 and 10 cite primary sources; `[UNVERIFIED]` marks claims the research did not confirm.
+Section numbers such as "5.3" refer to `CONNECTOR_FRAMEWORK.md`. Waves follow `BRD.md` section 11. Every kind listed here is `core` tier: maintainer-owned, with live acceptance against a vendor sandbox or test tenant before release (`CONNECTOR_FRAMEWORK.md` section 9); a kind without sandbox access cannot release as `core`, which is tracked in section 9 of this document. Facts in sections 3 to 8, 10, and 11 cite primary sources; `[UNVERIFIED]` marks claims the research did not confirm.
 
 ## 1. Summary
 
@@ -18,11 +18,11 @@ Section numbers such as "5.3" refer to `CONNECTOR_FRAMEWORK.md`. Waves follow `B
 |---|---|---|---|---|---|---|---|---|
 | `github` | GitHub.com and GitHub Enterprise Cloud | Code scanning, Dependabot, and secret scanning alerts; branch protection; pull requests and reviews; enterprise audit | code_scanning_alerts (2002), dependabot_alerts (2002), secret_scanning_alerts (2004), branch_protection (2003), pull_requests, reviews, review_comments (TicketRecord, CommentRecord), audit_events (6003), audit_stream_files (6003) | upload_code_scanning_sarif, update_code_scanning_alert, create_pr_comment, create_review, create_pull_request, merge_pull_request | Webhook, `X-Hub-Signature-256` | GitHub App installation token or PAT | 1 | core |
 | `github_enterprise_server` | GitHub Enterprise Server (self-hosted) | As `github`, plus GHES host and feature probes; self-signed or private CA TLS needs explicit trust configuration | As `github` | As `github` | Webhook, `X-Hub-Signature-256` | GitHub App installation token or PAT on the configured GHES host; IP allowlist and SAML credential authorization may apply | 1 | core |
-| `gitlab` | GitLab.com | Vulnerability findings, merge requests, Ultimate audit event streaming | vulnerabilities (2002), merge_requests (TicketRecord), audit_events (6003), audit_stream_objects (6003) | create_merge_request, approve_merge_request, change_vulnerability_state, merge_merge_request, create_vulnerability_export | Webhook, Standard Webhooks headers | Access token or OAuth application | 1 | core |
-| `gitlab_self_managed` | GitLab Self-Managed and Dedicated | As `gitlab`, plus per-host tier and feature probes and a configurable CA bundle for private certificates | vulnerabilities (2002), merge_requests (TicketRecord), audit_events (6003); batched audit objects are GitLab.com only | As `gitlab` | Webhook, Standard Webhooks headers | Access token or OAuth application on the instance host | 1 | core |
+| `gitlab` | GitLab.com | Vulnerability findings, merge requests, Ultimate audit event streaming | vulnerabilities (2002), merge_requests (TicketRecord), audit_events (6003), audit_stream_objects (6003) | create_merge_request, approve_merge_request, change_vulnerability_state, merge_merge_request, create_vulnerability_export | Webhook, Standard Webhooks headers | Access token or owner-enrolled OAuth 2.0 authorization code with S256 PKCE (`api`) | 1 | core |
+| `gitlab_self_managed` | GitLab Self-Managed and Dedicated | As `gitlab`, plus per-host tier and feature probes and a configurable CA bundle for private certificates | vulnerabilities (2002), merge_requests (TicketRecord), audit_events (6003); batched audit objects are GitLab.com only | As `gitlab` | Webhook, Standard Webhooks headers | Access token or owner-enrolled OAuth on the explicit instance host | 1 | core |
 | `bitbucket_cloud` | Bitbucket Cloud | Pull requests, Code Insights reports, branch restrictions | pull_requests (TicketRecord), pr_comments and pr_activity (CommentRecord), code_insights_reports (2002, vulnerability insights only), branch_restrictions (2003) | create_pull_request, approve_or_unapprove, merge_pull_request (destructive) | Webhook; signature scheme `[UNVERIFIED]` | OAuth 2.0 or scoped API token | 3 | core |
 | `bitbucket_data_center` | Bitbucket Data Center (self-hosted) | Pull requests, Code Insights reports, node-local audit log files | pull_requests (TicketRecord), code_insights_reports (2002, vulnerability insights only), audit_log_files (6003), repositories and projects (ProjectRecord) | create_pull_request, approve_or_unapprove, put_code_insights_report, merge_pull_request (destructive), change_branch_permission_or_restriction (destructive) | Webhook, `X-Hub-Signature: sha256=<hex>` | HTTP access token or basic auth | 3 | core |
-| `jira_cloud` | Jira Cloud | Issue, project, and comment sync; optional audit records; ticket writes; Rovo MCP for interactive use only | issues (TicketRecord), projects (ProjectRecord), comments (CommentRecord), audit_records (6003) | create_issue, update_issue_fields, add_comment, transition_issue, link_issue, add_remote_link, delete_issue (destructive, disabled by default) | Webhook with HMAC SHA256 `[UNVERIFIED]` for Cloud, plus poll reconciliation | OAuth 2.0 3LO, scoped service account, or email plus API token via gateway | 1 | core |
+| `jira_cloud` | Jira Cloud | Issue, project, and comment sync; optional audit records; ticket writes; Rovo MCP for interactive use only | issues (TicketRecord), projects (ProjectRecord), comments (CommentRecord), audit_records (6003) | create_issue, update_issue_fields, add_comment, transition_issue, link_issue, add_remote_link, delete_issue (destructive, disabled by default) | Webhook with HMAC SHA256 `[UNVERIFIED]` for Cloud, plus poll reconciliation | Owner-enrolled OAuth 2.0 3LO with explicit cloud ID, scoped service account, or email plus API token via gateway | 1 | core |
 | `jira_dc` | Jira Data Center | Issue, project, and comment sync; optional audit records; ticket writes; signed webhooks; version-gated native REST | issues (TicketRecord), projects (ProjectRecord), comments (CommentRecord), audit_records (6003, source ID `[UNVERIFIED]`) | create_issue, update_issue_fields, add_comment, transition_issue, link_issue, add_attachment, delete issue, comment, or attachment (destructive, disabled by default) | Signed webhooks, `X-Hub-Signature: sha256=<hex>`, plus poll reconciliation | Personal access token (Bearer) | 1 | core |
 | `confluence_cloud` | Confluence Cloud | Space and page sync, comment sync, optional audit records, report page publishing, Rovo MCP for interactive use only | spaces (SpaceRecord), pages (DocumentRecord), comments (CommentRecord), audit_records (6003, source ID `[UNVERIFIED]`) | create_report_page, update_report_page, add_comment, add_label, upload_attachment, delete_page, purge_trash, change_restrictions, delete_space (destructive, disabled by default) | No base verifier; optional Connect JWT or Forge bridge | OAuth 2.0 3LO, or API token Basic via gateway | 2 | core |
 | `confluence_dc` | Confluence Data Center | Space and page sync, comment sync, report page publishing, signed admin webhooks, version-gated REST; no Rovo MCP | spaces (SpaceRecord), pages (DocumentRecord), comments (CommentRecord), audit_records (6003, source ID `[UNVERIFIED]`) | create_report_page, update_report_page, add comment, label, or property, upload_attachment, move, delete, purge, change restrictions (destructive, disabled by default) | Signed admin webhooks plus poll reconciliation | Personal access token (Bearer) | 3 | core |
@@ -39,6 +39,7 @@ Section numbers such as "5.3" refer to `CONNECTOR_FRAMEWORK.md`. Waves follow `B
 | `tenable_sc` | Tenable Security Center (on-premises) | Cumulative and patched vulnerability analysis; alert and notification read | analysis_cumulative (2002), analysis_patched (2002, inferred), notifications (event) | none | None; polling only | `x-apikey` header; token and session mechanics `[UNVERIFIED]` | 2 | core |
 | `nessus` | Nessus (file and live export) | `.nessus` file parser primary; license-gated live scan export secondary | scan_runs (non-finding), export_findings (2002 and 2004) | none | None | `X-ApiKeys` for Manager and cloud; standalone key header `[UNVERIFIED]` | 2 | core |
 | `archer` | Archer GRC (on-premises and SaaS; Integrated Risk Management) | Vulnerability scan results, assessment findings, risks, exception and remediation workflow records, application and device inventory, attachments as evidence; plan/apply writes | vulnerability_scan_results (2002), assessment_findings (2003), risks, exception_requests, remediation_plans, applications_devices, vulnerability_library (non-finding), attachments (non-finding evidence), history, data_feed_runs | create_finding_or_exception, update_finding_or_exception, upload_attachment, execute_data_feed (write); delete_content (destructive, disabled by default) | None; polling and scheduled reconciliation | Session login (REST) or domain session (SOAP); dedicated identity; PAT not assumed `[UNVERIFIED]` | 1 | core |
+| `forcepoint_dlp` | Forcepoint DLP 9.0 Manager (on-premises) | DLP and Discovery incident retrieval and update; complete policy export/import APIs | incidents (2006) | update_incidents, upsert_policy_rules, update_rule_severity_actions, update_rule_source_destinations, upsert_rule_exceptions (all destructive and approval-gated) | None; polling only | Application administrator username/password exchanged for refresh JWT, then access JWT Bearer | 3 | core |
 
 ## 2. Cross-vendor patterns
 
@@ -159,6 +160,20 @@ GitLab coverage includes GitLab.com, GitLab Self-Managed, and GitLab Dedicated, 
 #### Connector spec
 
 Edition note: `gitlab_self_managed` covers Self-Managed and Dedicated, with per-host tier and feature probes. Instance audit streaming is unavailable on GitLab.com; GitLab.com-only batched delivery and feature flags must not be assumed on self-managed installations.
+
+Personal OAuth enrollment is implemented for both editions, with live vendor acceptance still open. Configure
+`auth_method=oauth2_authorization_code`, `principal_kind=oauth`, nonsecret `client_id`, and secret `client_secret`; do
+not configure a static `access_token`. The manifest advertises fixed scope `api`. `base_url` ends in `/api/v4`, and
+ICUHUB derives `<origin><optional-prefix>/oauth/authorize`, `/oauth/token`, and `/oauth/revoke`. Self-Managed requires
+an explicit non-GitLab.com base URL. Authorization uses S256 PKCE and no resource override.
+
+Starting `POST /v1/connections/{id}/oauth/authorize` with `{}` pauses the personal connection and returns a ten-minute
+authorization URL. The exact vendor callback is `<ICUHUB_PUBLIC_BASE_URL>/v1/oauth/vendor/{kind}/callback`. Successful
+code exchange stores owner/connection/field-bound access and refresh credentials and activates the connection. Refresh
+uses a cross-process database row lock and commits rotated tokens before adopting them. Revocation posts the current
+refresh token to GitLab before local grant revocation, credential overwrite, and connection disable. A remote revoke
+failure prevents local revocation; a later local failure cannot compensate an already successful remote revoke.
+Offline/mock proofs are not live GitLab certification.
 
 | Stream | OCSF class | Cursor kind | Modes | Source record ID | Fingerprint inputs | AssetRef form |
 |---|---|---|---|---|---|---|
@@ -372,6 +387,25 @@ Jira Cloud connector syncs issues, projects, comments, and optional administrati
 | Gotchas | Mutable keys, permission filtering, index lag, expiring tokens/registrations, project-specific workflows, ADF/custom fields, payload quotas, stale webhook echoes, and no tenant-wide CDC. Never infer ticket deletion from an incomplete run. |
 
 #### Connector spec
+
+Personal OAuth 3LO enrollment is implemented, with live Atlassian acceptance still open. Configure
+`auth_method=oauth2_3lo`, explicit nonsecret `cloud_id` and `client_id`, and secret `client_secret`. Initial `base_url`
+is `https://api.atlassian.com` or `https://api.atlassian.com/ex/jira/{cloud_id}`. The manifest advertises fixed scopes
+`read:jira-work`, `write:jira-work`, `manage:jira-webhook`, and `offline_access`.
+
+`POST /v1/connections/{id}/oauth/authorize` accepts only `{}` and reads the cloud ID from the connection, never from a
+request override. ICUHUB uses `https://auth.atlassian.com/authorize` with `audience=api.atlassian.com` and
+`prompt=consent`, then exchanges at `/oauth/token`. This Jira adapter does not add PKCE or a nonce. The exact callback
+is `<ICUHUB_PUBLIC_BASE_URL>/v1/oauth/vendor/jira_cloud/callback`; attempts expire after ten minutes and pause the
+connection until successful exchange. ICUHUB then calls `/oauth/token/accessible-resources` on `api.atlassian.com`
+and requires exactly one accessible entry matching the configured cloud ID. It stores the selected site metadata and
+changes the base URL to that cloud's gateway. Failure leaves the connection paused.
+
+Refresh is coordinated across processes with a database grant row lock, and rotated tokens are durable before use.
+Revocation is local only because this adapter has no Atlassian client token-revocation endpoint: ICUHUB overwrites its
+token credentials, marks the grant revoked, and disables the connection. The user separately revokes Atlassian consent
+when remote revocation is required. Deleting a connection does not itself revoke vendor consent. Offline/mock tests
+do not establish live Atlassian behavior.
 
 | Stream | OCSF class | Cursor kind | Modes | Source record ID | Fingerprint inputs | AssetRef form |
 |---|---|---|---|---|---|---|
@@ -1895,3 +1929,76 @@ Fixtures and reusable evidence:
 | [Official create-content JSON](https://help.archerirm.cloud/api_2025_04/content/api/restfulapi/segmentsresources/json_examples/post_content_request_body.txt) | Request-shape reference only. The opened example contains malformed quoting/commas; correct and sanitize it before JSON use and record that provenance. | Vendor documentation, no open-source reuse license established; do not treat the malformed sample as a golden without repair |
 | [pyarcher client](https://raw.githubusercontent.com/kylecribbs/pyarcher/master/pyarcher/base.py) | URL-family and metadata ideas only; do not inherit its incomplete refresh, unchecked login, or legacy defaults. | MIT, [license](https://raw.githubusercontent.com/kylecribbs/pyarcher/master/LICENSE) |
 | [Splunk SOAR Archer connector](https://raw.githubusercontent.com/splunk-soar-connectors/archer/main/archer_connector.py) | Additional action and polling contract cases; bound all retries in ICUHUB. | Apache-2.0, [license](https://raw.githubusercontent.com/splunk-soar-connectors/archer/main/LICENSE) |
+
+## 11. Forcepoint DLP 9.0
+
+### Forcepoint DLP Manager
+
+#### Facts
+
+| Topic | Fact |
+|---|---|
+| API version and base URL | The guide defines `/dlp/rest/v1` beneath the operator-supplied Forcepoint Security Manager HTTPS origin. Published examples use port 9443; the deployment port remains configurable. [Guide](https://help.forcepoint.com/dlp/90/restapi/) |
+| Authentication | Only an Application administrator can request a refresh token. `POST /auth/refresh-token` takes `username` and `password` headers and returns a one-day refresh JWT plus an initial 15-minute access JWT. `POST /auth/access-token` takes `refresh-token: Bearer <token>`. API calls require the access token, never the refresh token. [Authentication process](https://help.forcepoint.com/dlp/90/restapi/A0AEF442-C3FC-48C2-8A21-BD82922CD645.html) |
+| Incident limits | Get Incidents accepts IDs or date/filter mode, at most 1,000 input IDs and at most 10,000 returned incidents. The guide defines no pagination or continuation token. A truncated stream must fail without checkpoint advancement. [Get Incidents](https://help.forcepoint.com/dlp/90/restapi/7DAC5768-4C59-492A-B7F5-AD75D349215F.html) |
+| Incident empty results | Get Incidents uses custom status 420 with an empty `incidents` array and zero counts when nothing matches. Update Incidents returns an empty body on 200 and `unprocessed_ids` on 422 when nothing was updated. [Get errors](https://help.forcepoint.com/dlp/90/restapi/F22CD60F-8F2C-4AD8-A371-B62C10B0147D.html), [Update response](https://help.forcepoint.com/dlp/90/restapi/F6B4B407-EAD4-4373-8DD2-CE02E3642AD0.html) |
+| Policy export/import | Policy APIs cover enabled names, rules/classifiers, severity/action, source/destination, all exception names, and exception details. POST responses are status-only. Target managers must already contain matching classifier names, resources, user email addresses, group/computer names, and policy levels. [Policy prerequisites](https://help.forcepoint.com/dlp/90/restapi/B9942FE6-DD50-4A85-8D8D-0F847E7D9400.html) |
+| Policy exclusions | Email and Web Quick Policies are unsupported. Source/destination is DLP-only. Rules/classifiers does not support the `all activities` monitor condition. Duplicate classifier names on one source rule and some predefined parent/child classifier properties have vendor-documented export limitations. |
+| Dates and timezone | Incident filters use `dd/MM/yyyy HH:mm:ss` without a vendor-documented timezone. ICUHUB therefore requires explicit `manager_timezone` semantics for stream windows and does not convert vendor date strings to UTC in normalized output. |
+| TLS | Vendor cURL examples use `--insecure`, but ICUHUB never disables verification. Private manager certificates use the inherited CA bundle or mTLS configuration. |
+| Push and pagination | The guide declares neither webhooks nor pagination for these APIs. Incident sync uses bounded time windows with overlap and ID dedupe; policy APIs are on-demand reads and governed writes. |
+
+#### Endpoint coverage
+
+| Vendor API | ICUHUB member | Contract behavior |
+|---|---|---|
+| `POST /dlp/rest/v1/auth/refresh-token` | `build_auth` full-login closure | Exact username/password headers; validates both tokens and expiration fields; immediately uses the returned access token |
+| `POST /dlp/rest/v1/auth/access-token` | `build_auth` renewal closure | Exact refresh-token header; single-flight renewal; rejected refresh token falls back to one full login |
+| `POST /dlp/rest/v1/incidents` | `get_incidents` operation and `incidents` stream | Every documented filter, both incident families, ID/date-mode validation, 420 empty result, count validation, and fail-closed 10,000-row boundary |
+| `POST /dlp/rest/v1/incidents/update` | `update_incidents` action | Incident keys or event IDs; every action type, partition mode, value/comment rule, empty 200 and 422 handling |
+| `GET /dlp/rest/v1/policy/enabled-names` | `list_enabled_policies` | DLP/DISCOVERY query and typed empty 420 result |
+| `GET /dlp/rest/v1/policy/rules` | `get_policy_rules` | Policy, rule, classifier, condition, owner, thresholds, and analyzed-field contract |
+| `GET /dlp/rest/v1/policy/rules/severity-action` | `get_rule_severity_actions` | Cumulative and every-match rules, count windows, classifier details, and risk-adaptive protection |
+| `GET /dlp/rest/v1/policy/rules/source-destination` | `get_rule_source_destinations` | DLP rule source, destination, channel, operation, and resource contract |
+| `GET /dlp/rest/v1/policy/rules/exceptions/all` | `list_rule_exceptions` | Exception names grouped by policy and parent rule, including empty 420 |
+| `GET /dlp/rest/v1/policy/rules/exceptions` | `get_rule_exception_details` | Complete exception classifier, severity/action, and source/destination graph |
+| `POST /dlp/rest/v1/policy/rules` | `upsert_policy_rules` | Exact create/update body; current-state precondition and GET read-back; 206 is unverified partial success |
+| `POST /dlp/rest/v1/policy/rules/severity-action` | `update_rule_severity_actions` | Exact severity/action body, numeric example-supported match counts, precondition and read-back |
+| `POST /dlp/rest/v1/policy/rules/source-destination` | `update_rule_source_destinations` | Exact source/destination body, channel/resource validation, precondition and read-back |
+| `POST /dlp/rest/v1/policy/rules/exceptions` | `upsert_rule_exceptions` | Exact exception body; explicit null/empty deletion semantics; omission never implies deletion |
+
+#### Stream and normalization
+
+| Stream | OCSF class | Cursor | Identity and closure |
+|---|---|---|---|
+| `incidents` | 2006 Data Security Finding | Time and incident ID with configured overlap | Stable vendor incident ID; complete only when returned counts agree. A capped response cannot close absence or advance the checkpoint. Vendor fields not represented by the shared model remain in `unmapped`. |
+
+Unknown severity/status values normalize to OCSF unknown. Vendor display status `Closed` and request enum `CLOSE` both map to closed. Vendor timestamps remain in `unmapped` because the guide supplies no timezone or formal timestamp type.
+
+#### Actions
+
+All five mutations are `destructive`: incident update includes RELEASE and FALSE_POSITIVE, and policy import changes enforcement. They require the core approval path and a write-enabled connection.
+
+| Action | Natural key and precondition | Apply and reconciliation |
+|---|---|---|
+| `update_incidents` | Connection, incident family, target IDs/keys, action and desired value; incident-key plans include current-record digest | One POST only; readable incident-key changes use Get Incidents read-back. 422 returns unprocessed IDs. Ambiguous event-ID outcomes stay unverified when no authoritative direct read exists. |
+| `upsert_policy_rules` | Connection, policy name, canonical desired body, current policy digest or explicit absence | One POST; corresponding rules GET verifies the desired recursive subset. No automatic replay after uncertainty. |
+| `update_rule_severity_actions` | Connection, policy name, desired body, current severity/action digest | One POST and severity/action GET read-back. 206 never counts as complete success. |
+| `update_rule_source_destinations` | Connection, policy name, desired body, current source/destination digest | One POST and source/destination GET read-back. |
+| `upsert_rule_exceptions` | Connection, policy type, parent rule, desired exception list, current digest | One POST and exception-detail GET read-back. Null and empty lists explicitly delete all; an omitted property does not. |
+
+#### Documentation conflicts handled explicitly
+
+The implementation does not copy malformed examples as executable fixtures. It follows the authoritative paths without stray caption spaces, accepts example-supported numeric `number_of_matches` and array `email_monitor_directions`, preserves both documented `source`/`sources` and numeric/array `violation_triggers` incident response shapes, and rejects mixed ID/filter input rather than silently ignoring filters. It does not invent continuation parameters, idempotency tokens, error-body schemas, token TTL units, or an event-ID read endpoint.
+
+#### Capability scopes
+
+| Scope | Probe and failure behavior |
+|---|---|
+| Application administrator authentication | Refresh-token and access-token calls during lazy authentication; 403 is authentication failure |
+| Incident read | By-ID incident search; denied access makes `FindingSource` and `TelemetrySearch` not evaluated |
+| Policy read | Enabled-policy probe plus each detail GET used by planning; denied detail access prevents the affected plan |
+| Incident write | No side-effect-free vendor probe; reported not evaluated until an approved update and read-back |
+| Policy write | No side-effect-free vendor probe; reported not evaluated until an approved import and read-back |
+
+Primary source: [Forcepoint DLP 9.0 REST API Guide](https://help.forcepoint.com/dlp/90/restapi/). Live manager acceptance remains an operator acceptance item even when every offline contract test passes.

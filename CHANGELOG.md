@@ -8,22 +8,31 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Personal OIDC identities with first-login bootstrap, immutable per-user connection ownership, connection-and-field-bound AAD v2 credentials, active-user row-level security, emergency administration without credential decryption, and full connector manifest endpoints.
+- Expand/backfill/contract migrations for explicit legacy owner mapping, credential rewrap, and fail-closed quarantine of unmapped or ambiguous personal execution state.
+- Exact AILA-origin CORS and no-store response protections for browser-facing connection administration.
+- Confidential AILA consumer registration with exact redirects, state/nonce/S256 PKCE consent, grant-selected personal connections, offline grants, single-use API/MCP tokens limited to five minutes, grant/token revocation, and public RSA or P-256 JWKS. Token responses contain no refresh token or ID token.
+- Per-user MCP discovery and calls with grant selection, `connections:read` and `actions:execute` scopes, connection/policy filters, typed action states, and mandatory action idempotency. Binary source archives remain on authorized REST.
+- Owner-bound Jira Cloud 3LO and GitLab.com/Self-Managed OAuth enrollment with exact callbacks, durable distributed refresh coordination, revocation, callback-query log redaction, and DNS-pinned fail-closed egress.
+
 - Core runtime: typed policy decisions, plan/approve/apply actions with SoD and stale-plan rejection, correlation cases, sync engine with target discovery and per-target checkpoints, ticket routing with echo suppression, verified webhook ingress with rotation windows, SMTP approval notifications, worker queues and scheduler, outbox relay, and system-lookup migrations.
 - REST `/v1` surface with service-account/OIDC auth, connector catalog, operations, actions, sync, report upload, approvals, policy, routes, webhooks, and audit verification; `/hooks/{endpoint_id}` ingress and MCP `/mcp`.
 - F7 signed evidence export: auditor-only case bundles with Ed25519 signatures, bounded secret-free references, embedded audit-chain verification, offline CLI verification, and cross-tenant denial.
 - Connectors: `fortify_ssc`, `fortify_fod`, `jira_cloud`, `jira_dc`, `nessus` (scans, history exports, compliance, `.nessus` uploads), `prisma_cloud` (CSPM and Compute), `f5_bigip` (inventory and Enforcer block/unblock), `google_threat_intelligence` (lookup), `smtp` (notification send).
+- Forcepoint DLP 9.0 Manager two-token authentication, OCSF 2006 DLP and Discovery incident sync, complete incident search/update and policy export/import API coverage, fail-closed 10,000-row handling, and five destructive actions with preconditions, read-back, and no ambiguous-write replay.
 - Invicti Enterprise REST sync, per-scan reports, bounded evidence, authenticated webhook reconciliation, and governed triage; Invicti Standard JSON report replay plus authenticated Send To Action ingestion.
 - Archer GRC session authentication, application/content/history/user/group sync, metadata reads, bounded evidence downloads, data-feed execution, and governed content and attachment actions with read-back verification.
 - Fortify SSC 25.4-aligned discovery, all-visibility reconciliation, activity replay, bounded issue/artifact/webhook reads, offline FPR and Fortify/WebInspect XML imports, custom-tag triage, upload dedupe, webhook registration, and explicitly gated purge actions.
 - Fortify on Demand v3 discovery, complete issue and scan reconciliation, downloaded data-export snapshots, bounded issue/report/FPR reads, governed bulk triage, scan start/import, report creation, and separately gated cancellation and deletion with async ID recovery.
 - GitHub.com and GitHub Enterprise Server editions with 29 streams, 36 reads, SARIF and native security actions, PR governance, App/PAT authentication, hint-only signed webhooks, and edition-specific feature probes.
 - GitLab.com and GitLab Self-Managed editions with GraphQL vulnerability reconciliation, project/group/repository/MR/pipeline/audit streams, bounded file/log/artifact evidence, asynchronous exports, MR governance, and edition-aware Standard Webhook verification.
+- Policy-governed ZIP source archives for GitHub, GitHub Enterprise Server, GitLab, GitLab Self-Managed, and the new `generic_git` connector, with resolved-commit metadata, bounded native downloads, credential-safe Git subprocess isolation, and a binary-only REST transport.
 - F5 BIG-IP iRule collection and natural-key reads plus bounded, write-gated `create_irule` with exact no-op, conflict rejection, and uncertain-outcome reconciliation.
 - F2 current-revision source directives and F3 durable Archer exception convergence with exact Prisma suppression scope, separate approvals, revision supersession, scheduled expiry, late-outcome reversal, source reconciliation, and signed evidence links.
 - Mend SCA with eight streams, twelve operations, three governed actions, bounded report downloads, project UUID identity, and incremental activity replay.
 - Kubernetes and OpenShift editions with inventory, policy and posture assessments, LIST/WATCH checkpoints, snapshot reconciliation, managed audit ingress, and separately gated workload, RBAC, Route, SCC, and BuildConfig actions.
 - F1 real-scanner routing, F4 GitHub native publication, F5 GitLab native ingestion and feedback, and F6 OpenShift posture-to-approved-remediation flows with offline signed evidence and cross-tenant denial.
-- OpenShift runtime profile with restricted workloads, migration and RBAC separation, TLS Route, default-deny NetworkPolicies, secure worker relay, and optional narrow vendor and OIDC egress policies.
+- OpenShift runtime profile with restricted workloads, migration and RBAC separation, TLS Route, default-deny NetworkPolicies, secure worker relay, optional narrow vendor and OIDC egress, optional API-only consumer signing/client Secret mounts, and migration-job KEK access for personal credential rewrap.
 - Prisma Cloud complete per-asset UVE export through paginated `POST /uve/api/v1/vulnerabilities/search` CVE enumeration and per-CVE `POST /uve/api/v3/vulnerabilities/download` gzip CSV downloads. `cspm_vulnerability_export` validates query/page stability, unique impacted-asset counts, duplicate and package/location-sensitive row identity, bounded decompression and record counts, and query-plus-download snapshot digests. The 10,000-row all-query CSV is not used; live acceptance remains opt-in.
 - Deduplicated action-plan, approval, and terminal-outcome evidence items whose digests verify offline in F7 bundles.
 - Event and deterministic artifact-replay stream declarations, with hint-only webhooks able to enqueue canonical full or incremental reconciliation.
@@ -47,6 +56,11 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - BRD v0.4: decisions D18..D21, FR-COR-01..05, and FR-GRC-01..04.
 
 ### Changed
+
+- Connection CRUD, credential resolution, runtime operations, actions, sync, webhooks, notifications, ticket routes, exception convergence, source archives, and MCP sessions now require and preserve durable personal owner identity; legacy ownerless execution fails closed.
+- MCP accepts only a fresh single-use `icuhub-mcp` grant token on every request; personal REST and background work have no service-account or global owner fallback. Consumer account reauthorization supersedes the previous active grant and revokes its tokens.
+- Real vendor HTTP uses direct DNS-pinned egress. Forward-proxy configuration fails closed because remote proxy DNS cannot provide the required address pinning; NetworkPolicy remains a separate required layer.
+- Connector credentials are submitted separately from validated configuration, and connection ownership and credential binding are immutable after creation.
 
 - Legacy Netsparker desktop/cloud XML profiles and their acceptance prerequisites are removed from scope. `GAP-INVICTI-001` now covers only current Invicti Standard XML; historical Netsparker parser citations remain research evidence, not supported profiles.
 - Coverage matrices now reflect generated manifests and current offline tests for GitHub, GitLab, Jira, OpenShift, Prisma Cloud, Fortify, Invicti, Mend, and Nessus. Original source-linked gap contracts remain unchanged, and partial or missing capabilities stay explicit.

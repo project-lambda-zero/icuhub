@@ -168,6 +168,8 @@ class ActionPlan(BaseModel):
     idempotency_key: str
     changed: bool
     request: dict[str, Any]
+    volatile_preconditions: tuple[str, ...] = Field(default=(), exclude=True)
+    """Durable execution metadata excluded from the approval hash."""
 
     @computed_field
     @property
@@ -176,7 +178,9 @@ class ActionPlan(BaseModel):
             "action": self.action,
             "target_ref": self.target_ref,
             "diff": self.diff,
-            "preconditions": self.preconditions,
+            "preconditions": {
+                key: value for key, value in self.preconditions.items() if key not in self.volatile_preconditions
+            },
             "idempotency_key": self.idempotency_key,
             "changed": self.changed,
             "request": self.request,

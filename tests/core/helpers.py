@@ -14,6 +14,7 @@ from icuhub.core.connections import create_connection
 from icuhub.core.services import configure
 from icuhub.kit.testing import RouteTransport
 from icuhub.settings import Settings
+from icuhub.storage.models import EndUser
 from tests.core.sample.connector import SampleScanner, SampleScannerB, SampleTracker
 
 REGISTRY = {
@@ -41,14 +42,45 @@ def make_services(transport: Any, kek_path: Any) -> Any:
     return configure(settings, registry=REGISTRY, transport=transport)
 
 
-def caller_for(tenant_id: uuid.UUID, name: str = "admin", roles: set[str] | None = None,
-               groups: set[str] | None = None) -> Caller:
+def user_id_for(tenant_id: uuid.UUID, user: str = "default") -> uuid.UUID:
+    """Return the end-user id for one selector within a personal test tenant."""
+    identity = str(tenant_id) if user == "default" else f"{tenant_id}:{user}"
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"icuhub:test-end-user:{identity}")
+
+
+def caller_for(
+    tenant_id: uuid.UUID,
+    name: str = "admin",
+    roles: set[str] | None = None,
+    groups: set[str] | None = None,
+    *,
+    user: str = "default",
+) -> Caller:
     return Caller(
         id=name,
         tenant_id=tenant_id,
+        user_id=user_id_for(tenant_id, user),
         roles=frozenset(roles or {"admin"}),
         groups=frozenset(groups or {"secops"}),
     )
+
+
+async def ensure_end_user(session: Any, tenant_id: uuid.UUID, *, user: str = "default") -> EndUser:
+    """Seed the real personal owner expected by helpers and caller-aware services."""
+    user_id = user_id_for(tenant_id, user)
+    row = await session.get(EndUser, user_id)
+    if row is None:
+        row = EndUser(
+            id=user_id,
+            tenant_id=tenant_id,
+            display_name=f"Test End User {user}",
+            roles=["admin", "operator", "approver", "auditor"],
+            groups=["secops"],
+            disabled_at=None,
+        )
+        session.add(row)
+        await session.flush()
+    return row
 
 
 async def new_connection(
@@ -60,15 +92,16 @@ async def new_connection(
     config: dict[str, Any] | None = None,
     secrets: dict[str, str] | None = None,
 ) -> Any:
+    caller = caller_for(tenant_id)
+    await ensure_end_user(session, tenant_id)
     return await create_connection(
         session,
-        tenant_id,
+        caller,
         kind=kind,
         slug=slug or f"{kind}-{uuid.uuid4().hex[:6]}",
         display_name="Sample",
         config=config if config is not None else {"base_url": "http://127.0.0.1:9", "allow_plain_http_loopback": True},
         secrets=secrets if secrets is not None else {"api_token": "test-token"},
-        caller=caller_for(tenant_id),
         registry=REGISTRY,
         broker=services.broker,
     )

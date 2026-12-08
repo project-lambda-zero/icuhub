@@ -110,9 +110,13 @@ def _patch_loop_dependencies(monkeypatch: pytest.MonkeyPatch, settings: SimpleNa
     async def _recover() -> None:
         return None
 
+    async def _collect_expired_raw_batches(*, limit: int) -> int:
+        return 0
+
     monkeypatch.setattr(worker_main, "get_services", lambda: SimpleNamespace(settings=settings))
     monkeypatch.setattr(worker_main, "scheduler_once", _schedule)
     monkeypatch.setattr(worker_main, "recover_expired", _recover)
+    monkeypatch.setattr(worker_main, "collect_expired_raw_batches", _collect_expired_raw_batches)
     monkeypatch.setattr(worker_main, "claim", claim)
 
 
@@ -344,6 +348,23 @@ def test_run_once_relay_opens_producer_relays_once_and_stops(monkeypatch: pytest
     assert FakeRelay.instances[0].calls == 1
     assert FakeRelay.instances[0].batch_size == 7
     assert FakeKafka.created[0].started and FakeKafka.created[0].stopped
+
+
+def test_run_once_performs_bounded_raw_gc_before_claiming(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    async def _claim(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def _collect(*, limit: int) -> int:
+        calls.append(limit)
+        return 2
+
+    _patch_loop_dependencies(monkeypatch, _settings(), _claim)
+    monkeypatch.setattr(worker_main, "collect_expired_raw_batches", _collect)
+
+    assert asyncio.run(run_once(queues=("sync",), max_jobs=3)) == 0
+    assert calls == [500]
 
 
 def test_run_once_relay_without_bootstrap_raises_before_claiming(monkeypatch: pytest.MonkeyPatch) -> None:

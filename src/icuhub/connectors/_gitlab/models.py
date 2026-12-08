@@ -75,8 +75,10 @@ class GitLabConfig(ConnectorConfig):
     """GitLab API, authentication, pagination, and evidence bounds."""
 
     base_url: str = Field(default="https://gitlab.com/api/v4", min_length=1, max_length=2048)
-    auth_method: Literal["private_token", "oauth_bearer", "job_token"] = "private_token"
-    access_token: SecretRef
+    auth_method: Literal["private_token", "oauth_bearer", "oauth2_authorization_code", "job_token"] = "private_token"
+    access_token: SecretRef | None = None
+    client_id: str | None = None
+    client_secret: SecretRef | None = None
     principal_kind: Literal["personal", "project", "group", "oauth", "ci_job"] = "personal"
     webhook_tolerance_s: int = Field(default=300, ge=0)
     page_size: int = Field(default=100, ge=1, le=100)
@@ -106,12 +108,18 @@ class GitLabConfig(ConnectorConfig):
         allowed_kinds = {
             "private_token": {"personal", "project", "group"},
             "oauth_bearer": {"oauth"},
+            "oauth2_authorization_code": {"oauth"},
             "job_token": {"ci_job"},
         }
         if self.principal_kind not in allowed_kinds[self.auth_method]:
             raise ValueError(
                 f"principal_kind {self.principal_kind!r} is incompatible with auth_method {self.auth_method!r}"
             )
+        if self.auth_method == "oauth2_authorization_code":
+            if not self.client_id or self.client_secret is None or self.access_token is not None:
+                raise ValueError("oauth2_authorization_code requires client_id and client_secret without a static access_token")
+        elif self.access_token is None:
+            raise ValueError(f"{self.auth_method} requires access_token")
         return self
 
 

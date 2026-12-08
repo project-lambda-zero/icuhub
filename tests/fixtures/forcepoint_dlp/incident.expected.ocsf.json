@@ -1,0 +1,101 @@
+{
+  "activity_id": 1,
+  "category_uid": 2,
+  "class_uid": 2006,
+  "cloud": {
+    "provider": "forcepoint_dlp"
+  },
+  "file": {
+    "name": "visa.txt - 1.09 KB",
+    "type_id": 0
+  },
+  "finding_info": {
+    "desc": "Sensitive test data detected in an outbound file.",
+    "types": [
+      "Credit Cards",
+      "PCI"
+    ],
+    "uid": "forcepoint_dlp:incident:373623"
+  },
+  "metadata": {
+    "product": {
+      "name": "Forcepoint DLP",
+      "vendor_name": "Forcepoint"
+    },
+    "uid": "forcepoint_dlp:incident:373623",
+    "version": "1.9.0"
+  },
+  "osint": [],
+  "severity": "High",
+  "severity_id": 4,
+  "src_endpoint": {
+    "hostname": "WORKSTATION-EXAMPLE",
+    "ip": "192.0.2.10"
+  },
+  "status": "Resolved",
+  "status_detail": "Closed",
+  "status_id": 4,
+  "time": 1700000000000,
+  "type_uid": 200601,
+  "unmapped": {
+    "forcepoint_dlp": {
+      "id": 373623,
+      "severity": "HIGH",
+      "action": "RELEASED",
+      "tag": "Example review",
+      "status": "Closed",
+      "destination": "recipient@example.test",
+      "details": "Sensitive test data detected in an outbound file.",
+      "released_incident": true,
+      "event_id": "7728775614896485765",
+      "maximum_matches": 13,
+      "transaction_size": 2632,
+      "assigned_to": "analyst",
+      "analyzed_by": "Policy Engine Example",
+      "ignored_incidents": false,
+      "event_time": "19/10/2021 10:12:02",
+      "incident_time": "19/10/2021 10:12:03",
+      "channel": "EMAIL",
+      "policies": "Credit Cards; PCI",
+      "partition_index": 20211019,
+      "detected_by": "Protector Example",
+      "endpoint_type": "LAPTOP",
+      "violation_triggers": [
+        {
+          "policy_name": "PCI",
+          "rule_name": "Card number",
+          "classifiers": [
+            {
+              "classifier_name": "Example classifier",
+              "number_matches": 13
+            }
+          ]
+        }
+      ],
+      "file_name": "visa.txt - 1.09 KB",
+      "history": [
+        {
+          "task_name": "STATUS",
+          "comments": "Sanitized review complete",
+          "admin_name": "analyst",
+          "update_time": "19/10/2021 11:00:00"
+        }
+      ],
+      "source": {
+        "manager": "Example Manager",
+        "department": "Research",
+        "ip_address": "192.0.2.10",
+        "login_name": "example-user",
+        "host_name": "WORKSTATION-EXAMPLE",
+        "email_address": "user@example.test",
+        "dn": "CN=Example User,OU=Research,DC=example,DC=test",
+        "nt_domain": "EXAMPLE",
+        "risk_level": 2,
+        "business_unit": "Product Security"
+      },
+      "vendor_extension": {
+        "tracking": "sanitized-extra-field"
+      }
+    }
+  }
+}

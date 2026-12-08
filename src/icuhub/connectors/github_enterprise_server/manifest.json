@@ -3412,6 +3412,73 @@
         "title": "VendorResult",
         "type": "object"
       }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Repository and optional branch, tag, or commit selected by an AILA caller.",
+        "properties": {
+          "ref": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ref"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository"
+          }
+        },
+        "title": "SourceArchiveRequest",
+        "type": "object"
+      },
+      "name": "source_archive",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "JSON-safe metadata for an archive; bytes are returned only by the dedicated REST route.",
+        "properties": {
+          "repository": {
+            "title": "Repository",
+            "type": "string"
+          },
+          "resolved_ref": {
+            "title": "Resolved Ref",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "resolved_ref",
+          "sha256"
+        ],
+        "title": "SourceArchiveMetadata",
+        "type": "object"
+      }
     }
   ],
   "owner": "@icuhub/maintainers",

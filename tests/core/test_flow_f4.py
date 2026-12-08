@@ -48,7 +48,7 @@ from icuhub.storage.models import (
 )
 from icuhub.storage.models import WebhookDelivery as DeliveryRow
 from icuhub.workers.main import run_once
-from tests.core.helpers import caller_for, make_services, new_connection
+from tests.core.helpers import caller_for, make_services, new_connection, user_id_for
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "github"
 BASE = "https://api.github.com"
@@ -175,7 +175,6 @@ async def _new_github(
         if app_private_key is None:
             config = {
                 "base_url": BASE,
-                "personal_access_token": {"ref": "github-pat"},
                 "write_enabled": True,
             }
             secrets = {"personal_access_token": "synthetic-pat"}
@@ -183,7 +182,6 @@ async def _new_github(
             config = {
                 "base_url": BASE,
                 "app_id": "12345",
-                "app_private_key": {"ref": "github-app-key"},
                 "installation_id": "67890",
                 "write_enabled": True,
             }
@@ -300,7 +298,7 @@ def _sarif_args() -> dict[str, Any]:
 
 
 async def _prepare_pr_sarif(services: Any, session: Any, tenant_id: uuid.UUID, connection: Any) -> dict[str, Any]:
-    connector = await services.runtime.open(session, tenant_id, connection.id)
+    connector = await services.runtime.open(session, caller_for(tenant_id), connection.id)
     context = MapContext(
         connection_id=str(connection.id),
         tenant_id=str(tenant_id),
@@ -477,7 +475,7 @@ def test_upload_persists_analysis_id_and_accepted_then_failed_is_failed(
                 _sarif_args(),
                 "f4-sarif-failed",
             )
-        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id)}
+        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))}
         applied = await run_apply_job(payload)
         assert applied["state"] == "accepted_async"
         async with session_scope(tenant_id) as session:
@@ -571,7 +569,7 @@ def test_native_readback_gates_check(tmp_path: Any, clean_database: None) -> Non
                 check_args,
                 "f4-app-check-terminal",
             )
-        applied = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(app_tenant)})
+        applied = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(app_tenant), "user_id": str(user_id_for(app_tenant))})
         assert applied["state"] == "succeeded"
         check_posts = _calls(transport, "POST", CHECKS_PATH)
         assert len(check_posts) == 1
@@ -621,7 +619,7 @@ def test_repeated_comment_review_delivery_no_duplicate(tmp_path: Any, clean_data
             assert replay.id == first.id
             assert len(list((await session.scalars(select(ActionRequest))).all())) == 1
             await _approve(session, tenant_id, first)
-        applied = await run_apply_job({"action_request_id": str(first.id), "tenant_id": str(tenant_id)})
+        applied = await run_apply_job({"action_request_id": str(first.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
         assert applied["state"] == "succeeded"
         assert len(_calls(transport, "POST", COMMENTS_PATH)) == 1
         async with session_scope(tenant_id) as session:
@@ -665,7 +663,7 @@ def test_head_change_yields_stale_plan(tmp_path: Any, clean_database: None) -> N
             )
         writes_before = len([item for item in transport.requests if item.method == "POST"])
         state["pull"]["head"]["sha"] = CHANGED_HEAD_SHA
-        outcome = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id)})
+        outcome = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
         assert outcome["state"] == "stale_plan"
         writes_after = len([item for item in transport.requests if item.method == "POST"])
         assert writes_after == writes_before
@@ -715,7 +713,7 @@ def test_signed_evidence_export_and_cross_tenant_denied(tmp_path: Any, clean_dat
                 "f4-evidence-comment",
                 correlation_id=str(case_id),
             )
-        applied = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id)})
+        applied = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
         assert applied["state"] == "succeeded"
         signing_key = Ed25519PrivateKey.generate()
         verification_key = signing_key.public_key()

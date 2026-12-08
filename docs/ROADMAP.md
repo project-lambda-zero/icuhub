@@ -72,6 +72,11 @@ flowchart TB
 
 ### 2.1 MVP track
 
+Current implementation note: personal OIDC bootstrap, immutable personal connections, staged migrations 0006..0010,
+consumer account grants, single-use API/MCP tokens, and Jira/GitLab vendor OAuth have offline and PostgreSQL
+implementation evidence. This does not close live IdP, vendor, or cluster acceptance. The operator runbook and rollback
+limits are in [`README.md`](../README.md); OpenShift settings and Secret mounts are in [`OPENSHIFT_RUNTIME.md`](OPENSHIFT_RUNTIME.md).
+
 The MVP track covers the 16 vendor kinds plus `f5_bigip`, `google_threat_intelligence`, and the SMTP notifier, as defined by `ADR-0020`. See [docs/MVP.md](MVP.md) for detail.
 
 | Phase | Name | Exit criterion |
@@ -138,7 +143,7 @@ Exit: the reference connector reaches "live" through the proof gate in CI.
 | Brainstorm | Tenancy enforcement with RLS; action state machine edge cases (expiry during execution, retries after crash); SoD rules |
 | Write | HLD sections 4, 6, 10 updated to the chosen engines (ADR-0006, ADR-0013, ADR-0014); migrations listed |
 | Plan | Data model and migrations, services, REST routers |
-| Implement | Postgres schema with RLS and migrations; service authentication (OIDC client credentials; one ICUHUB per install, ADR-0007); connection store; credential broker with envelope encryption and an OpenBao KEK (ADR-0006); typed policy rules (ADR-0013) with the three switches and egress classes; action request state machine and durable approvals with expiry on the Postgres job queue (ADR-0014); SoD constraints (FR-ADM-03); hash-chained audit with digest-preserving purge (FR-AUD-02, FR-AUD-05); transactional outbox; idempotency keys; REST `/v1` with OpenAPI 3.1; generated client SDK; sync engine (`CONNECTOR_FRAMEWORK.md` section 14, P3 row): `target`, `stream_state`, `sync_run`, `raw_batch`, `quarantine_item`, `action_plan` tables, commit protocol (FR-ING-07), run modes and circuit breaker (FR-ING-09), leases, budgets, and caps (FR-ING-12), shared limiter (FR-ING-13), quarantine and dead letter (FR-ING-11), discovery (FR-ING-10), plan/apply action states (FR-CNR-17, FR-POL-09) |
+| Implement | Postgres schema with RLS and migrations; service authentication plus verified end-user OIDC and immutable personal ownership (one ICUHUB per install, ADR-0007); personal connection store with owner-bound RLS and AAD v2 credentials; credential broker with envelope encryption and an OpenBao KEK (ADR-0006); typed policy rules (ADR-0013) with the three switches and egress classes; action request state machine and durable approvals with expiry on the Postgres job queue (ADR-0014); SoD constraints (FR-ADM-03); hash-chained audit with digest-preserving purge (FR-AUD-02, FR-AUD-05); transactional outbox; idempotency keys; REST `/v1` with OpenAPI 3.1; generated client SDK; sync engine (`CONNECTOR_FRAMEWORK.md` section 14, P3 row): `target`, `stream_state`, `sync_run`, `raw_batch`, `quarantine_item`, `action_plan` tables, commit protocol (FR-ING-07), run modes and circuit breaker (FR-ING-09), leases, budgets, and caps (FR-ING-12), shared limiter (FR-ING-13), quarantine and dead letter (FR-ING-11), discovery (FR-ING-10), plan/apply action states (FR-CNR-17, FR-POL-09) |
 | Test | Policy decision table; every state transition including expiry and crash recovery; self-approval and SoD denials; cross-tenant reads denied under RLS; audit chain verification detects a modified row; idempotent replay returns the original result; crash between fetch and commit replays without duplicates or loss; a stale writer ends `superseded`; the circuit breaker holds a run above the threshold; a `PermissionDenied` target resolves nothing; `outcome_unknown` reconciles against the reference connector; apply with changed preconditions ends `stale_plan` |
 
 Exit: HLD example 16.2 runs end to end against the reference connector; audit chain
@@ -151,7 +156,7 @@ verifies.
 | Brainstorm | MCP protocol revision and auth; webhook verifier per vendor; event topics and retention |
 | Write | HLD section 7 updated; COMMATRIX flows confirmed for Kafka (ADR-0005) |
 | Plan | MCP server, ingress, relay, notifier |
-| Implement | `/mcp` (Streamable HTTP) listing tools per caller and tenant, filtered by policy; webhook ingress with random endpoint IDs, inbox table, per-vendor verifiers, replay window, dedupe; outbox relay to Kafka with CloudEvents envelopes; `Notifier` SMTP connector and approval notifications (FR-NTF-01..04); webhook parsers share stream mappers; dual-secret rotation window (FR-CON-08) |
+| Implement | `/mcp` (Streamable HTTP) consuming a fresh single-use `icuhub-mcp` grant token on every request and listing tools per mapped user, grant-selected connection, scope, and policy; typed action submission retains approval states and excludes binary archives; webhook ingress with random endpoint IDs, inbox table, per-vendor verifiers, replay window, dedupe; outbox relay to Kafka with CloudEvents envelopes; `Notifier` SMTP connector and approval notifications (FR-NTF-01..04); webhook parsers share stream mappers; dual-secret rotation window (FR-CON-08) |
 | Test | Tool list differs by policy; `pending_approval` result shape; each verifier accepts the vendor sample and rejects a modified body, stale timestamp, and replayed delivery; relay publishes once per outbox row under restart; approval notification rendered from template; a delivery and a poll of the same vendor record produce one finding; both secrets verify during rotation and only the new one after |
 
 Exit: HLD example 16.3 runs with recorded vendor payloads; approvals notify approvers.
@@ -175,11 +180,11 @@ available.
 
 | Step | Content |
 |---|---|
-| Brainstorm | Map AILA rows in the inventory to wave-1 operations; flag rows that wait for P7 or P9 |
-| Write | AILA RFC-296 updated with the migrated rows (in the AILA repository) |
-| Plan | Per AILA integration: adapter, feature flag, removal of the direct path |
-| Implement | In AILA: ICUHUB client, MCP tool exposure through ICUHUB, removal of migrated direct paths, boundary audit rules |
-| Test | AILA adapter tests against a pinned ICUHUB image; boundary audit fails when a direct vendor call is reintroduced |
+| Brainstorm | Map AILA rows in the inventory to wave-1 operations; bind interactive, resume, continuation, and scheduled work to the explicit user and grant; flag rows that wait for P7 or P9 |
+| Write | AILA RFC-296 updated with the migrated rows and personal account-link/token lifecycle (in the AILA repository); ICUHUB README records exact client, CORS, and vendor callback configuration |
+| Plan | Per AILA integration: personal manifest-driven Settings, direct browser-to-ICUHUB secret submission, confidential consumer client, grant renewal, adapter, and removal of the direct path |
+| Implement | In AILA: consumer OAuth account linking with state/nonce/S256 PKCE, grant references without vendor secrets, per-user ICUHUB MCP exposure, explicit task principal/grant identity and dedupe, removal of migrated direct paths, and boundary audit rules |
+| Test | AILA adapter tests against pinned ICUHUB behavior; exact callback and state/PKCE rejection; token single-use and revocation; schedules/resumes retain identity; vendor secrets never enter AILA storage; boundary audit fails when a direct vendor call is reintroduced |
 
 Exit: AILA calls only ICUHUB for wave-1 vendors; boundary audit green.
 

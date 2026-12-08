@@ -16,6 +16,7 @@ from typing import Any
 
 from icuhub.core.queue import claim, complete, heartbeat, recover_expired, retry
 from icuhub.core.relay import AioKafkaProducerAdapter, OutboxRelay, SecurityProtocol
+from icuhub.core.retention import collect_expired_raw_batches
 from icuhub.core.services import configure, get_services
 from icuhub.core.sync import scheduler_once
 from icuhub.kit.types import SecretRef
@@ -29,6 +30,7 @@ _LOG = logging.getLogger("icuhub.worker")
 
 _KAFKA_PROTOCOLS: dict[str, SecurityProtocol] = {"plaintext": "PLAINTEXT", "ssl": "SSL", "sasl_ssl": "SASL_SSL"}
 _MAX_SECRET_BYTES = 64 * 1024
+_RAW_GC_BATCH_SIZE = 500
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -134,6 +136,9 @@ async def run_once(*, queues: tuple[str, ...] = QUEUES, max_jobs: int = 50, rela
         if scheduled:
             _LOG.info("scheduled %d sync jobs", scheduled)
         await recover_expired()
+        purged = await collect_expired_raw_batches(limit=_RAW_GC_BATCH_SIZE)
+        if purged:
+            _LOG.info("purged %d expired raw batches", purged)
         processed = 0
         owner = f"{socket.gethostname()}:{uuid.uuid4()}"
         while processed < max_jobs:
@@ -167,6 +172,9 @@ async def worker_loop(*, queues: tuple[str, ...] = QUEUES, idle_s: float = 5.0, 
         while True:
             await scheduler_once()
             await recover_expired()
+            purged = await collect_expired_raw_batches(limit=_RAW_GC_BATCH_SIZE)
+            if purged:
+                _LOG.info("purged %d expired raw batches", purged)
             relayed_full_batch = False
             if outbox is not None:
                 result = await outbox.relay_batch()

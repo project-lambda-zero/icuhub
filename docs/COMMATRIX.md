@@ -40,10 +40,10 @@ flowchart LR
   Z4[Z4 DMZ / Ingress] -->|F-020| Z2
   Z7[Z7 Vendor SaaS] -->|F-021..F-026 webhooks| Z4
   Z6[Z6 Vendor on-prem] -->|F-027..F-029 webhooks| Z4
-  Z2 -->|F-010..F-014| Z3[Z3 ICUHUB data]
+  Z2 -->|F-010..F-015| Z3[Z3 ICUHUB data]
   Z2 -->|F-030..F-033| Z5[Z5 Enterprise services]
   Z2 -->|F-100.. on-prem vendors| Z6
-  Z2 -->|F-200.. via egress proxy| Z7
+  Z2 -->|F-200.. direct narrow egress| Z7
   Z3 -->|F-007 event subscribe| Z1
 ```
 
@@ -51,13 +51,23 @@ flowchart LR
 
 | ID | Source | Destination | Protocol | Port | Auth | Purpose | Example |
 |---|---|---|---|---|---|---|---|
-| F-001 | AILA backend / workers | icuhub-api (Service `icuhub-api.icuhub.svc`, or Route) | HTTPS (REST) | 443 (Route) / 8080 (in-cluster Service) | OIDC client-credentials JWT (`aud=icuhub`) or mTLS | Invoke operations, read actions, findings | `POST https://icuhub.acme.internal/v1/connections/con_gitlab_main/operations/open_change_request` |
-| F-002 | AILA agents (through AILA MCP client) | icuhub-api `/mcp` | HTTPS (MCP Streamable HTTP) | 443 / 8080 | Same JWT / mTLS | Agent tool discovery and calls | `POST https://icuhub.acme.internal/mcp` `{"method":"tools/call","params":{"name":"f5-prod.block",...}}` |
-| F-003 | Posture management console | icuhub-api | HTTPS (REST) | 443 / 8080 | JWT / mTLS | Pull findings, open tickets | `GET /v1/findings?connection=prisma-prod&class_uid=2003` |
-| F-004 | Other enterprise hubs | icuhub-api | HTTPS (REST) | 443 / 8080 | JWT / mTLS | Any operation allowed by policy | `GET /v1/connections` |
-| F-005 | Admin users (browser) | icuhub-api admin UI / API | HTTPS | 443 | OIDC/SAML SSO session | Manage connections, policy, approvals, audit | `https://icuhub.acme.internal/admin/approvals` |
-| F-006 | Approvers (browser or consumer UI via API) | icuhub-api `/v1/approvals` | HTTPS | 443 | OIDC user token, role `icuhub_approver` | Approve / reject actions | `POST /v1/approvals/apr_01JC9/approve` |
+| F-001 | AILA backend / workers | icuhub-api (Service `icuhub-api.icuhub.svc`, or Route) | HTTPS (REST) | 443 (Route) / 8080 (in-cluster Service) | Fresh single-use consumer JWT (`aud=icuhub-api`) from a user's offline grant | Invoke scope-authorized operations/actions, read selected action status, and fetch bounded source archives only on grant-selected connections. Findings and approval decisions are direct-only. | `POST https://icuhub.acme.internal/v1/connections/con_gitlab_main/operations/open_change_request` |
+| F-002 | AILA agents (through AILA MCP client) | icuhub-api `/mcp` | HTTPS (MCP Streamable HTTP) | 443 / 8080 | Fresh single-use consumer JWT (`aud=icuhub-mcp`) on every HTTP request; no OIDC/API-key fallback | Per-user tool discovery and calls constrained by grant selection, scopes, connection filters, and policy | `POST https://icuhub.acme.internal/mcp` `{"method":"tools/call","params":{"name":"f5-prod.block",...}}` |
+| F-003 | Posture management console | icuhub-api | HTTPS (REST) | 443 / 8080 | Direct OIDC user or service-account credential with tenant/owner/policy enforcement; delegated consumer tokens are rejected for findings | Pull findings; ticket writes use the scoped action flow F-001 | `GET /v1/findings?connection_id=<uuid>` |
+| F-004 | Other enterprise hubs | icuhub-api | HTTPS (REST) | 443 / 8080 | Consumer delegated JWT for personal access; no shared-connection fallback | Only routes and selected connections allowed by `connections:read`, `operations:execute`, `actions:execute`, or explicitly granted `connections:manage`, plus policy. Direct-only admin, findings, and approval routes are excluded. | `GET /v1/connections` |
+| F-005 | Real users through AILA Settings or ICUHUB consent | icuhub-api personal REST / OAuth UI | HTTPS | 443 | Verified external OIDC user JWT; bootstrap required before personal work | Manage only owned connections, read manifests, approve consumer grants, and enroll vendor OAuth | `GET /v1/connectors/jira_cloud/manifest`; `POST /v1/connections` |
+| F-006 | Approvers (browser with direct OIDC) | icuhub-api `/v1/approvals` | HTTPS | 443 | Direct OIDC user or appropriately roled service identity with current database role/group; delegated consumer identity is rejected | Approve / reject actions; self-approval and policy checks remain enforced | `POST /v1/approvals/apr_01JC9/decision` |
 | F-007 | AILA / posture console / other hubs (subscribers) | Apache Kafka (ADR-0005) | Kafka TLS | 9093 *(listener port is deployment-defined, confirm)* | SASL/SCRAM or mTLS | Subscribe to `icuhub.*` topics | Subscribe `icuhub.scm.change_request.opened` |
+| F-008 | AILA backend | icuhub-api `/oauth/token`, `/v1/consumer/token`, `/v1/consumer/grants/*`, `/oauth/revoke` | HTTPS (form-encoded OAuth) | 443 / 8080 | Confidential-client HTTP Basic; S256 PKCE and exact redirect at initial code exchange | Exchange codes, renew single-use API/MCP tokens from an offline grant, inspect or revoke grants/tokens; no refresh token is returned | `POST /v1/consumer/token` with `grant_id`, `audience`, and optional narrowed `scope` |
+| F-009 | User browser | icuhub-api `/oauth/authorize`; AILA exact registered callback | HTTPS | 443 | External OIDC user authentication plus state, nonce, S256 PKCE, consent token, and explicit connection selection | GET begins linking/relinking; POST with unchanged parameters and `consent=approve|deny` is the only decision path. A new grant supersedes the prior active grant for that user and client. | `GET /oauth/authorize?response_type=code&...&code_challenge_method=S256`; decision `POST /oauth/authorize` |
+| F-016 | Direct human or service administrator | icuhub-api `/v1/admin/consumer/clients/{client_id}/disable` | HTTPS (REST) | 443 / 8080 | Direct `admin` role; consumer tokens and client-self-service are rejected | Disable the whole consumer client, revoke all its active grants/outstanding tokens, and record client ID/timestamp audit metadata | `POST /v1/admin/consumer/clients/aila/disable` |
+| F-036 | User browser | Vendor authorize URL, then icuhub-api `/v1/oauth/vendor/{kind}/callback`, then AILA `/settings` | HTTPS redirects | 443 | Vendor user consent plus one-time owner/connection-bound ICUHUB state; GitLab also uses S256 PKCE | Enroll a personal Jira Cloud or GitLab vendor OAuth grant; ICUHUB exchanges the code server-side and returns only a fixed outcome to AILA | ICUHUB callback: `<public-base>/v1/oauth/vendor/jira_cloud/callback` |
+
+Deferred consumer actions retain their initiating grant in Postgres. Before planning and again immediately before any
+outbound vendor apply, the worker rechecks grant/client/user state, `actions:execute`, selected-connection ownership and
+status, current policy, and any required plan-bound approval. Revocation or selection/policy loss produces
+`revoked`/`AuthorizationRevoked` and no vendor request. Action-status reads remain limited to currently selected
+connections; findings and approval decisions never accept delegated tokens.
 
 ## 3. Ingress flows from vendors (Z6/Z7 -> Z4 -> Z2)
 
@@ -78,6 +88,11 @@ flowchart LR
 
 Separation recommendation: internet-facing webhook ingress (`hooks.icuhub.acme.com`)
 exposes only `/hooks/*`; API, MCP, and admin are reachable only on the internal hostname.
+Personal browser flows use the separately controlled ICUHUB API Route through AILA's trusted user path. Set
+`ICUHUB_PUBLIC_BASE_URL` to the exact browser-reachable ICUHUB origin and `ICUHUB_AILA_ORIGIN` to the exact AILA
+origin. The vendor callback in F-036 is a user-browser redirect, not a vendor server-to-server webhook. It must be
+reachable by that browser, but does not require widening webhook ingress. CORS is not wildcarded and is not an
+authentication boundary.
 
 ## 4. Internal platform flows (Z2 -> Z3, Z2 -> Z5)
 
@@ -86,13 +101,14 @@ exposes only `/hooks/*`; API, MCP, and admin are reachable only on the internal 
 | F-010 | icuhub-api, icuhub-worker | Postgres | PostgreSQL (TLS) | 5432 | SCRAM-SHA-256 or client cert | State, audit, outbox | `postgresql://icuhub@pg.icuhub.svc:5432/icuhub?sslmode=verify-full` |
 | F-011 | icuhub-worker (outbox relay) | Apache Kafka (ADR-0005) | Kafka TLS | 9093 | SASL/SCRAM or mTLS | Publish `icuhub.*` events from the Postgres outbox | Produce to `icuhub.finding.upserted` |
 | F-012 | icuhub-worker (collectors needing a stream consumer) | Apache Kafka | Kafka TLS | 9093 | as above | Internal normalization topics for streaming collectors (action jobs and approvals use Postgres, ADR-0014) | Consume `icuhub.internal.normalize` |
-| F-013 | icuhub-api, icuhub-worker | OpenBao Transit (ADR-0006) | HTTPS | 8200 *(OpenBao default, confirm)* | Kubernetes auth method (service account JWT) | Unwrap and rewrap data keys of envelope-encrypted credentials stored in Postgres | `POST https://openbao.acme.internal:8200/v1/transit/decrypt/icuhub-acme` |
+| F-013 | icuhub-api, icuhub-worker, icuhub-migrate direct-head or dedicated 0007 rewrap Job | OpenBao Transit (ADR-0006) | HTTPS | 8200 *(OpenBao default, confirm)* | OpenBao token from the mounted runtime Secret | Unwrap legacy and wrap current data keys of envelope-encrypted credentials stored in Postgres. Expand, owner-map, and finalize Jobs have no OpenBao token or egress. | `POST https://openbao.acme.internal:8200/v1/transit/decrypt/icuhub-acme` |
 | F-014 | icuhub-worker | Object storage (optional, raw payload overflow) | HTTPS (S3 API) | 443 / 9000 (MinIO) | Access key / IRSA / workload identity | Store oversized raw vendor payloads | `PUT s3://icuhub-raw/acme/...` |
-| F-030 | icuhub-api | Enterprise IdP (OIDC discovery, JWKS) | HTTPS | 443 | none (public metadata) | Validate JWTs, admin SSO | `GET https://idp.acme.internal/.well-known/openid-configuration` |
+| F-015 | icuhub-worker | Postgres | PostgreSQL (TLS) | 5432 | Runtime database role and `icuhub_gc_raw_batches(integer)` | Delete at most 500 expired raw ciphertext batches per maintenance pass and retain non-secret tombstone metadata/digests. Expired replay/import/webhook processing fails before decryption. | `SELECT icuhub_gc_raw_batches(500)` |
+| F-030 | icuhub-api | Enterprise IdP direct JWKS endpoint | HTTPS | 443 | none (public metadata) | Validate external OIDC user JWTs; ICUHUB does not perform discovery for this setting | `GET https://idp.acme.internal/realms/icuhub/protocol/openid-connect/certs` |
 | F-031 | icuhub-worker (audit exporter) | Customer SIEM | Syslog TLS / Splunk HEC / Kafka | 6514 / 8088 *(Splunk HEC vendor default)* / 9093 | mTLS / HEC token / SASL | OCSF audit export | `POST https://splunk-hec.acme.internal:8088/services/collector/event` |
 | F-032 | All ICUHUB pods | OpenTelemetry collector | OTLP gRPC / HTTP | 4317 / 4318 | mTLS (optional) | Traces, metrics, logs | `otel-collector.observability.svc:4317` |
 | F-033 | Prometheus | icuhub-api, icuhub-worker `/metrics` | HTTP(S) | 8080 / 9464 | NetworkPolicy restricted | Metrics scrape | `GET http://icuhub-api.icuhub.svc:8080/metrics` |
-| F-034 | icuhub-worker, icuhub-api | Egress proxy (if mandated) | HTTP CONNECT | 3128 / 8080 *(proxy default, confirm)* | Proxy auth (optional) | All Z7 vendor traffic | `CONNECT api.github.com:443` |
+| F-034 | icuhub-worker, icuhub-api | Forward egress proxy | Not used by current pinned connector transport | n/a | n/a | Reserved design flow only. Real `proxy_url` use fails closed because remote proxy DNS cannot be pinned; configure direct narrow vendor egress instead | No supported `CONNECT` flow |
 | F-035 | Admin approvers notification (optional) | Mail relay / chat webhook via a notifier connector | SMTP STARTTLS / HTTPS | 587 / 443 | SMTP auth / webhook secret | Approval notifications | `icuhub.approval.requested` -> Teams/Slack/email |
 
 ## 5. Outbound to on-prem vendors (Z2 -> Z6)
@@ -132,9 +148,12 @@ All initiated by `icuhub-worker` (scheduled pulls, approved actions) or `icuhub-
 | F-127 | Archer GRC on-premises REST API | HTTPS (REST) | 443 *(confirm per deployment)* | Archer REST session with attachment read permission | Bounded attachment evidence download linked to committed parent content | `POST https://archer.acme.internal/platformapi/core/content/attachment/<attachmentId>` with `X-Http-Method-Override: GET` |
 | F-128 | Archer GRC on-premises REST API | HTTPS (REST) | 443 *(confirm per deployment)* | Archer REST session with separate create or update permission on a write-enabled connection | Gated plan/apply create and update of findings or exceptions with natural-key search, current `Version`, exact typed field diff, and read-back | `PUT https://archer.acme.internal/platformapi/core/content` |
 | F-129 | Archer GRC on-premises REST API | HTTPS (REST) | 443 *(confirm per deployment)* | Archer REST session with attachment create and content update permissions | Gated attachment upload and versioned association by content ID, field ID, and evidence SHA-256 | `POST https://archer.acme.internal/platformapi/core/content/attachment` |
-| F-130 | Archer GRC on-premises REST API | HTTPS (REST) | 443 *(confirm per deployment)* | Archer REST session with data-feed run and independent history-read permissions | Gated data-feed execution with approved plan hash, explicit `IsReferenceFeedsIncluded`, and run-history reconciliation | `POST https://archer.acme.internal/platformapi/core/datafeed/execution` |
+| F-130 | Archer GRC on-premises REST API | HTTPS | 443 *(confirm per deployment)* | Archer REST session with data-feed run and independent history-read permissions | Gated data-feed execution with approved plan hash, explicit `IsReferenceFeedsIncluded`, and run-history reconciliation | `POST https://archer.acme.internal/platformapi/core/datafeed/execution` |
+| F-131 | Forcepoint DLP 9.0 Manager REST API | HTTPS | 9443 *(vendor examples; confirm per deployment)* | Application administrator username/password exchanged for one-day refresh JWT and 15-minute access JWT; `Authorization: Bearer <access token>` | Token renewal, DLP and Discovery incident retrieval, and approved incident updates | `POST https://forcepoint.acme.internal:9443/dlp/rest/v1/incidents` |
+| F-132 | Forcepoint DLP 9.0 Manager policy REST API | HTTPS | 9443 *(vendor examples; confirm per deployment)* | Forcepoint access JWT with policy read or separately approved policy mutation permission | Policy, rule, classifier, severity/action, source/destination, and exception export/import | `GET https://forcepoint.acme.internal:9443/dlp/rest/v1/policy/enabled-names?type=DLP` |
+| F-133 | GitLab Self-Managed `<origin>[<prefix>]/oauth/token` and `/oauth/revoke` derived from the connection `/api/v4` base URL | HTTPS | 443 | Per-connection OAuth client ID/secret and the user's current refresh token | Server-side code exchange, coordinated refresh, and remote refresh-token revocation for personal enrollment | `POST https://gitlab.acme.internal/oauth/token` |
 
-## 6. Outbound to SaaS vendors (Z2 -> Z7, through egress proxy F-034 when mandated)
+## 6. Outbound to SaaS vendors (Z2 -> Z7, direct through narrow destination policies)
 
 | ID | Destination | Protocol | Port | Auth | Purpose | Example |
 |---|---|---|---|---|---|---|
@@ -168,21 +187,25 @@ All initiated by `icuhub-worker` (scheduled pulls, approved actions) or `icuhub-
 | F-227 | Tenable Vulnerability Management (`cloud.tenable.com`) | HTTPS | 443 | API access/secret keys (`X-ApiKeys`) | Vulnerability and asset exports | `POST https://cloud.tenable.com/vulns/export` |
 | F-228 | Fortify on Demand (`api.ams.fortify.com`, `api.emea.fortify.com`; other regions confirm per tenant) | HTTPS | 443 | OAuth 2.0 client credentials (`/oauth/token`, scoped e.g. `view-issues`) | SAST/DAST/SCA findings | `GET https://api.ams.fortify.com/api/v3/releases/<id>/vulnerabilities` |
 | F-229 | Prisma Cloud Compute console (regional, URL from the Prisma Cloud console settings) | HTTPS | 443 | Access key -> token | Runtime and image vulnerability, compliance | per Compute API |
-| F-230 | Archer GRC SaaS application root (operator-supplied; no region or instance name hardcoded; via F-034 when mandated) | HTTPS (REST) | 443 | Dedicated identity; session token from `POST /platformapi/core/security/login`. SaaS PAT auth not used (endpoint and header `[UNVERIFIED]`) | Release probing, session login, and application, level, field, and values-list metadata discovery. SaaS non-production and production rollouts are probed per tenant, not assumed equal | `POST https://<archer-saas-root>/platformapi/core/security/login` |
+| F-230 | Archer GRC SaaS application root (operator-supplied; no region or instance name hardcoded; direct narrow egress) | HTTPS (REST) | 443 | Dedicated identity; session token from `POST /platformapi/core/security/login`. SaaS PAT auth not used (endpoint and header `[UNVERIFIED]`) | Release probing, session login, and application, level, field, and values-list metadata discovery. SaaS non-production and production rollouts are probed per tenant, not assumed equal | `POST https://<archer-saas-root>/platformapi/core/security/login` |
 | F-231 | Archer GRC SaaS application root (as F-230) | HTTPS (REST / SOAP) | 443 | `Authorization: Archer session-id="<token>"`; SOAP instance or domain session fallback (SOAP availability on SaaS `[UNVERIFIED]`) | Read-only sync of Vulnerability Scan Results as OCSF 2002 and Assessment Findings as OCSF 2003 | `POST https://<archer-saas-root>/platformapi/core/content/contentid?id=<contentId>` with `X-Http-Method-Override: GET` |
 | F-232 | Archer GRC SaaS application root (as F-230) | HTTPS (REST / SOAP) | 443 | Archer REST session; SOAP instance or domain session fallback (SOAP availability on SaaS `[UNVERIFIED]`) | Read exception requests and remediation plans as distinct workflow records | `POST https://<archer-saas-root>/platformapi/core/content/contentid?id=<contentId>` with `X-Http-Method-Override: GET` |
 | F-233 | Archer GRC SaaS application root (as F-230) | HTTPS (REST) | 443 | Archer REST session with attachment read permission | Bounded attachment evidence download linked to committed parent content | `POST https://<archer-saas-root>/platformapi/core/content/attachment/<attachmentId>` with `X-Http-Method-Override: GET` |
 | F-234 | Archer GRC SaaS application root (as F-230) | HTTPS (REST) | 443 | Archer REST session with separate create or update permission; `write_enabled` default `false` | Gated plan/apply create and update of findings or exceptions with natural-key search, current `Version`, exact typed field diff, and read-back. SaaS workflow side effects are disclosed in the plan | `PUT https://<archer-saas-root>/platformapi/core/content` |
 | F-235 | Archer GRC SaaS application root (as F-230) | HTTPS (REST) | 443 | Archer REST session with attachment create and content update permissions; `write_enabled` default `false` | Gated attachment upload and versioned association by content ID, field ID, and evidence SHA-256 | `POST https://<archer-saas-root>/platformapi/core/content/attachment` |
 | F-236 | Archer GRC SaaS application root (as F-230) | HTTPS (REST) | 443 | Archer REST session with data-feed run and independent history-read permissions; `write_enabled` default `false` | Gated data-feed execution with approved plan hash, explicit `IsReferenceFeedsIncluded`, and run-history reconciliation; referenced feeds may trigger on SaaS as on-prem | `POST https://<archer-saas-root>/platformapi/core/datafeed/execution` |
+| F-237 | Operator-fixed generic HTTPS Git clone URL (Z6 or Z7) | HTTPS (Git smart protocol) | 443 | Optional URL-scoped HTTP Basic token held by the credential broker | Bounded ref resolution and source archive materialization without checkout or submodules | `git fetch --depth=1 https://scm.acme.internal/group/project.git` |
+| F-238 | `auth.atlassian.com/oauth/token` | HTTPS | 443 | Per-connection client ID/secret, authorization code, or current refresh token | Server-side Jira Cloud 3LO code exchange and distributed refresh for a personal connection; browser authorize consent is F-036 | `POST https://auth.atlassian.com/oauth/token` |
+| F-239 | `api.atlassian.com/oauth/token/accessible-resources` | HTTPS | 443 | Newly exchanged Jira user access token | Prove the explicit configured `cloud_id` is accessible before activating the grant; never select the first site | `GET https://api.atlassian.com/oauth/token/accessible-resources` |
+| F-240 | `gitlab.com/oauth/token` and `/oauth/revoke` | HTTPS | 443 | Per-connection client ID/secret, S256 PKCE at code exchange, and current refresh token | GitLab.com personal enrollment, coordinated refresh, and remote revocation | `POST https://gitlab.com/oauth/token` |
 
 ## 7. Explicitly forbidden flows
 
 | ID | Flow | Reason |
 |---|---|---|
-| X-01 | Any consumer (Z1) -> any vendor (Z6/Z7) directly for integrated vendors | Breaks BR-02/BR-03; enforced by consumer-side audit and network policy |
-| X-02 | Internet -> icuhub-api `/v1`, `/mcp`, `/admin` | Only `/hooks/*` is internet-facing |
-| X-03 | icuhub pods -> arbitrary internet destinations | Default-deny egress; only registered connection endpoints (allowlist generated from connections) |
+| X-01 | Any consumer (Z1) -> any vendor (Z6/Z7) directly for integrated vendor API/data operations | Breaks BR-02/BR-03; enforced by consumer-side audit and network policy. F-036 browser consent is not a vendor API/data path |
+| X-02 | Internet -> icuhub-api `/v1`, `/mcp`, or `/admin` on the webhook hostname | The webhook hostname exposes only `/hooks/*`. A separate user/API Route may expose personal and OAuth paths: personal routes require OIDC or a consumer token, client endpoints require Basic, and the vendor callback requires one-time state. JWKS and health endpoints carry no credentials |
+| X-03 | icuhub pods -> arbitrary internet destinations | Default-deny egress; only explicitly approved connection/vendor destinations in application policy and NetworkPolicy |
 | X-04 | Vendors -> Postgres / secret backend / event backbone | Data zone reachable only from Z2 (and subscribers for the backbone) |
 | X-05 | Plaintext syslog (F-041) outside an isolated segment | No cleartext telemetry over shared networks |
 
@@ -191,14 +214,18 @@ All initiated by `icuhub-worker` (scheduled pulls, approved actions) or `icuhub-
 | Policy | Selects | Allows |
 |---|---|---|
 | `icuhub-default-deny` | all pods in `icuhub` | nothing (ingress and egress denied) |
-| `icuhub-api-ingress` | `app=icuhub-api` | from ingress controller / router namespace on 8080 (F-020, F-001..F-006 via Route); from consumer namespaces (`aila`, `posture`) on 8080; from monitoring on 8080 (F-033) |
+| `icuhub-api-ingress` | `app=icuhub-api` | from ingress controller / router namespace on 8080 (F-020, F-001..F-009, F-036 via Route); from consumer namespaces (`aila`, `posture`) on 8080; from monitoring on 8080 (F-033) |
 | `icuhub-collector-ingress` | `app=icuhub-collector-syslog` | from device CIDRs on 6514 (F-040) |
-| `icuhub-egress-data` | api, worker | to Postgres 5432 (F-010), Kafka 9093 (F-011/F-012), OpenBao 8200 (F-013), object storage (F-014) |
+| `icuhub-egress-data` | api, worker, migrate | to Postgres 5432 (F-010), Kafka 9093 (F-011/F-012, worker), OpenBao 8200 (F-013, including migration rewrap), object storage (F-014) |
 | `icuhub-egress-platform` | api, worker | to IdP 443 (F-030), OTel 4317/4318 (F-032), SIEM (F-031), DNS 53/UDP+TCP to cluster DNS |
-| `icuhub-egress-vendors` | worker, api | to egress proxy (F-034) or to vendor CIDRs / FQDN policies for F-100..F-130, F-200..F-236 |
+| `icuhub-egress-vendors` | worker, api | direct vendor CIDRs / FQDN policies for F-100..F-133, F-200..F-240; the current pinned transport does not use F-034 |
 
-FQDN-based egress (for SaaS vendors) needs either an egress proxy with an allowlist or
-a CNI that supports FQDN policies; plain Kubernetes NetworkPolicy is IP/CIDR only.
+FQDN-based egress for SaaS vendors needs a CNI that supports FQDN policies or narrow, operator-maintained destination
+CIDRs; plain Kubernetes NetworkPolicy is IP/CIDR only. Application egress independently resolves and validates every
+DNS answer and pins the connection to those addresses. A private DNS name also needs an exact `private_hosts` exception
+in trusted runtime wiring; no process environment key supplies it. A literal approved private-IP base URL receives only
+that host's exception. Loopback and plain HTTP development have separate exact-host controls. NetworkPolicy never
+substitutes for these application checks.
 
 ## 9. Firewall request template (example rows)
 
@@ -207,7 +234,7 @@ a CNI that supports FQDN policies; plain Kubernetes NetworkPolicy is IP/CIDR onl
 | F-100 | `icuhub` namespace egress IPs `10.40.8.0/26` | `bigip-dmz.acme.internal` (`10.10.0.15`) | TCP | 443 | ICUHUB F5 connector: list virtual servers, approved blocklist changes | Security Engineering |
 | F-109 | `10.40.8.0/26` | `nessus.acme.internal` (`10.12.3.20`) | TCP | 8834 | ICUHUB Nessus connector: pull scan results | Vulnerability Management |
 | F-112 | `10.40.8.0/26` | `k8s-prod.acme.internal` (`10.20.0.10`) | TCP | 6443 | ICUHUB Kubernetes connector, read-only RBAC | Platform Team |
-| F-200 | egress proxy `10.5.0.10` | `api.github.com` | TCP | 443 | ICUHUB GitHub connector: PRs, checks, SARIF | AppSec |
+| F-200 | `icuhub` namespace egress IPs `10.40.8.0/26` | `api.github.com` resolved addresses | TCP | 443 | ICUHUB GitHub connector: direct pinned egress for PRs, checks, SARIF | AppSec |
 | F-021 | GitHub hook ranges (from `https://api.github.com/meta`, `hooks` key) | `hooks.icuhub.acme.com` (WAF/LB VIP) | TCP | 443 | Inbound GitHub webhooks to ICUHUB `/hooks/*` only | AppSec |
 | F-040 | `10.10.0.0/24` (DMZ appliances) | `syslog.icuhub.acme.internal` (`10.40.8.50`) | TCP | 6514 | CEF over TLS from F5 ASM to ICUHUB collector | SOC |
 
@@ -246,7 +273,7 @@ a CNI that supports FQDN policies; plain Kubernetes NetworkPolicy is IP/CIDR onl
 
 | Step | Flow | What happens |
 |---|---|---|
-| 1 | F-214, F-213 (via F-034) | Worker scheduled pulls with cursors and per-poll budget |
+| 1 | F-214, F-213 | Worker scheduled pulls with cursors and per-poll budget |
 | 2 | F-010 | Findings normalized to OCSF (Compliance Finding 2003 / Vulnerability Finding 2002), deduped by fingerprint |
 | 3 | F-011 -> F-007 | `icuhub.finding.upserted` to posture console |
 | 4 | F-003 | Console backfills with `GET /v1/findings?since=...` |
@@ -257,7 +284,7 @@ a CNI that supports FQDN policies; plain Kubernetes NetworkPolicy is IP/CIDR onl
 |---|---|---|
 | 1 | F-002 | Agent calls `gti.lookup` for an IP |
 | 2 | (in-process) | Policy: operation egress class `third_party_shared` (public corpus query); tenant rule requires approval or denies for indicators tagged internal |
-| 3 | F-207 (via F-034) | If allowed, worker calls GTI API with injected `x-apikey` |
+| 3 | F-207 | If allowed, worker calls GTI API with injected `x-apikey` |
 | 4 | F-010, F-031 | Audit records the egress class and decision |
 
 ## 11. Port summary (ICUHUB-owned listeners)
@@ -277,5 +304,5 @@ a CNI that supports FQDN policies; plain Kubernetes NetworkPolicy is IP/CIDR onl
 | Webhook source IP ranges | Vendors publish and change them (for example GitHub `meta` API) |
 | Kafka listener ports | Deployment-defined; 9093 used in this document |
 | OpenBao endpoint and Transit key naming | Customer standard; one Transit key per tenant |
-| Egress proxy host/port | Customer standard |
+| Vendor DNS answers, narrow destination CIDRs, and any trusted exact-host `private_hosts` wiring | Application DNS pinning and NetworkPolicy are independent; private DNS names fail closed without the explicit application exception |
 | Jenkins MCP plugin path | Confirm against plugin documentation for the installed version |

@@ -36,7 +36,7 @@ from icuhub.storage.models import (
 )
 from icuhub.workers.main import run_once
 from tests.connectors.archer.conftest import BASE_CONFIG, SECRETS
-from tests.core.helpers import REGISTRY, caller_for, make_services, new_connection
+from tests.core.helpers import REGISTRY, caller_for, make_services, new_connection, user_id_for
 from tests.core.sample.connector import SampleConfig, SampleScanner
 
 CORRELATION_KEY = "v1|cve|CVE-2026-0001|host:asset-1"
@@ -271,7 +271,7 @@ async def _expire(tenant_id: uuid.UUID, case_id: uuid.UUID, expiry: datetime, mo
 
     monkeypatch.setattr("icuhub.core.exceptions.datetime", AfterExpiry)
     result = await run_exception_expiry_job(
-        {"tenant_id": str(tenant_id), "case_id": str(case_id), "scheduled_for": expiry.isoformat()}
+        {"tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id)), "case_id": str(case_id), "scheduled_for": expiry.isoformat()}
     )
     assert result == {"expired": 1}
 
@@ -454,7 +454,7 @@ def test_f3_expiry_job_rearms_early_and_ignores_stale_schedule(
                 return value if tz is not None else value.replace(tzinfo=None)
 
         monkeypatch.setattr("icuhub.core.exceptions.datetime", BeforeExpiry)
-        payload = {"tenant_id": str(tenant_id), "case_id": str(ids["case_id"]), "scheduled_for": expiry.isoformat()}
+        payload = {"tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id)), "case_id": str(ids["case_id"]), "scheduled_for": expiry.isoformat()}
         assert await run_exception_expiry_job(payload) == {"expired": 0}
         async with session_scope(tenant_id) as session:
             case = await session.get(CorrelationCase, ids["case_id"])

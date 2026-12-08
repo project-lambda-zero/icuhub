@@ -21,7 +21,7 @@ from icuhub.kit.errors import ConfigError
 from icuhub.kit.types import ConnectorConfig, HealthReport, Scope, SecretRef, TargetRecord
 
 if TYPE_CHECKING:
-    from icuhub.kit.auth import AuthStrategy
+    from icuhub.kit.auth import AuthStrategy, RefreshCoordinator
     from icuhub.kit.http import VendorHttp
     from icuhub.kit.webhook import WebhookVerifier
 
@@ -122,6 +122,12 @@ class _RegisteringResolver:
         await self._inner.rotate(ref, secret)
         self._redactor.add(secret)
 
+    def oauth_refresh_coordinator(self) -> RefreshCoordinator:
+        factory = getattr(self._inner, "oauth_refresh_coordinator", None)
+        if factory is None:
+            raise ConfigError("enrolled OAuth grant refresh coordination is not configured")
+        return factory()
+
 
 class RedactingLoggerAdapter(logging.LoggerAdapter):  # type: ignore[type-arg]
     """Logger adapter that formats the message and masks registered secret values before emitting."""
@@ -201,6 +207,7 @@ class OperationSpec:
     input_model: type[BaseModel]
     output_model: type[BaseModel]
     egress_class: str
+    binary: bool = False
 
 
 @dataclass(frozen=True)
@@ -288,8 +295,9 @@ def operation(
     classification: str = "read",
     capability: str | None = None,
     egress_class: str = "vendor_tenant",
+    binary: bool = False,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Declare a read-only operation with typed input and output."""
+    """Declare a read-only operation; binary results use a dedicated REST response path."""
 
     def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
         return _attach(
@@ -302,6 +310,7 @@ def operation(
                 input_model=input_model,
                 output_model=output_model,
                 egress_class=egress_class,
+                binary=binary,
             ),
         )
 

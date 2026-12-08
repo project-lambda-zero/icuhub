@@ -38,12 +38,11 @@ from icuhub.storage.models import (
     Tenant,
 )
 from icuhub.workers.main import run_once
-from tests.core.helpers import REGISTRY, caller_for, make_services, new_connection
+from tests.core.helpers import REGISTRY, caller_for, make_services, new_connection, user_id_for
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "gitlab"
 API = "/api/v4"
 SELF_MANAGED_BASE = "https://gitlab.example.test/api/v4"
-TOKEN_REF = "gitlab_token"
 PROJECT_ID = 42
 IID = 7
 JOB_ID = 9101
@@ -158,7 +157,7 @@ async def _seed(services: Any, tenant_id: uuid.UUID) -> tuple[Any, str]:
             tenant_id,
             kind=GitLabSelfManaged.kind,
             slug=f"gitlab-f5-{tenant_id.hex[:6]}",
-            config={"base_url": SELF_MANAGED_BASE, "access_token": {"ref": TOKEN_REF}, "write_enabled": True},
+            config={"base_url": SELF_MANAGED_BASE, "write_enabled": True},
             secrets={"access_token": "f5-test-token"},
         )
         endpoint_id, _ = await create_endpoint(session, caller_for(tenant_id), connection.id, secret=WHSEC)
@@ -250,7 +249,7 @@ def test_f5_repeated_delivery_and_retried_note_create_one_discussion(
                 },
                 "f5-note-key-1",
             )
-        applied = await run_apply_job({"action_request_id": str(first_note.id), "tenant_id": str(tenant_id)})
+        applied = await run_apply_job({"action_request_id": str(first_note.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
         assert applied["state"] == "succeeded", applied
         assert state["discussion_posts"] == 1
 
@@ -271,7 +270,7 @@ def test_f5_repeated_delivery_and_retried_note_create_one_discussion(
                 },
                 "f5-note-key-2",
             )
-        await run_apply_job({"action_request_id": str(second_note.id), "tenant_id": str(tenant_id)})
+        await run_apply_job({"action_request_id": str(second_note.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
         assert state["discussion_posts"] == 1
         assert len(state["discussions"]) == 1
 
@@ -319,7 +318,7 @@ def test_f5_accepted_publish_never_repeats_play_while_job_is_in_flight(
                 "f5-publish-key-1",
                 str(case_id),
             )
-        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id)}
+        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))}
 
         # The manual job is started once; the action is accepted but not yet a publication.
         applied = await run_apply_job(payload)
@@ -366,7 +365,7 @@ def test_f5_accepted_publish_never_repeats_play_while_job_is_in_flight(
                 "f5-publish-comment-key-1",
                 str(case_id),
             )
-        commented = await run_apply_job({"action_request_id": str(comment.id), "tenant_id": str(tenant_id)})
+        commented = await run_apply_job({"action_request_id": str(comment.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
         assert commented["state"] == "succeeded", commented
         assert state["discussion_posts"] == 1
         assert "missing ruleId" in state["discussions"][0]["notes"][0]["body"]
@@ -432,7 +431,7 @@ def test_f5_successful_ci_with_missing_native_findings_fails_without_job_write(
                 },
                 "f5-publish-missing-native-key",
             )
-        outcome = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id)})
+        outcome = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
         assert outcome["state"] == "failed", outcome
         assert state["plays"] == 0
         assert state["discussion_posts"] == 0

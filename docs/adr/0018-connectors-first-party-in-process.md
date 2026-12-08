@@ -18,7 +18,12 @@ only when code from outside the project is loaded.
 - Connectors run in-process: sync, action, and webhook work in worker processes;
   synchronous read operations in the API or worker process.
 - ICUHUB does not load connector packages from outside the repository: no entry points,
-  no plugin directories, no subprocess or container connector runtime.
+  no plugin directories, and no subprocess or container connector runtime. The first-party
+  `generic_git` connector may spawn the system `git` executable as a bounded helper for
+  `init`, `fetch`, `rev-parse`, and `archive`; this is not an external connector runtime.
+  The helper takes a fixed HTTPS URL, uses argv without a shell, disables prompts,
+  redirects, hooks, submodules, and non-HTTPS protocols, scopes credentials through child
+  environment config, and runs with timeout, output, and temporary-filesystem limits.
 - Contributed connectors arrive as pull requests and pass the same review, conformance,
   and fixture gates as maintainer-written ones.
 

@@ -90,6 +90,17 @@ from icuhub.kit.query import (
     rql_string,
 )
 from icuhub.kit.soap import parse_soap, soap_envelope, xml_text
+from icuhub.kit.source import (
+    SOURCE_ARCHIVE_MEDIA_TYPE,
+    SOURCE_ARCHIVE_OPERATION,
+    ResolvedSourceRef,
+    SourceArchive,
+    SourceArchiveMetadata,
+    SourceArchiveRequest,
+    build_source_archive,
+    parse_repository,
+    validate_source_ref,
+)
 from icuhub.kit.testing import (
     ReadOnlyGuard,
     RecordedTransport,
@@ -235,6 +246,16 @@ __all__ = [
     "parse_soap",
     "soap_envelope",
     "xml_text",
+    # source archives
+    "SOURCE_ARCHIVE_MEDIA_TYPE",
+    "SOURCE_ARCHIVE_OPERATION",
+    "ResolvedSourceRef",
+    "SourceArchive",
+    "SourceArchiveMetadata",
+    "SourceArchiveRequest",
+    "build_source_archive",
+    "parse_repository",
+    "validate_source_ref",
     # query
     "jql_in",
     "jql_string",

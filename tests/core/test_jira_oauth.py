@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from icuhub.kit.testing import RouteTransport
 from icuhub.kit.types import SecretRef
 from icuhub.storage.db import session_scope
 from icuhub.storage.models import Tenant
-from tests.core.helpers import make_services, new_connection
+from icuhub.storage.vendor_oauth_models import VendorOAuthGrant
+from tests.core.helpers import caller_for, make_services, new_connection
 
 
 def test_jira_rotated_refresh_token_is_durable_for_a_fresh_connector(
@@ -60,19 +62,68 @@ def test_jira_rotated_refresh_token_is_durable_for_a_fresh_connector(
                 tenant_id,
                 kind="jira_cloud",
                 config=config,
-                secrets={"client_secret": "client-secret", "refresh_token": "rt-1"},
+                secrets={"client_secret": "client-secret"},
             )
-            refresh_ref = SecretRef(ref=connection.config_json["refresh_token"]["ref"])
+            assert connection.owner_user_id is not None
+            owner_id = connection.owner_user_id
+            refresh_ref = await services.broker.store(
+                tenant_id,
+                "jira-cloud.refresh_token",
+                b"rt-1",
+                owner_user_id=owner_id,
+                connection_id=connection.id,
+                field_name="refresh_token",
+                session=session,
+            )
+            access_ref = await services.broker.store(
+                tenant_id,
+                "jira-cloud.access_token",
+                b"stale-access",
+                owner_user_id=owner_id,
+                connection_id=connection.id,
+                field_name="access_token",
+                session=session,
+            )
+            grant_id = uuid.uuid4()
+            session.add(
+                VendorOAuthGrant(
+                    id=grant_id,
+                    tenant_id=tenant_id,
+                    owner_user_id=owner_id,
+                    connection_id=connection.id,
+                    kind="jira_cloud",
+                    state="active",
+                    refresh_token_ref=refresh_ref.ref,
+                    access_token_ref=access_ref.ref,
+                    access_expires_at=datetime.now(UTC) - timedelta(minutes=1),
+                    callback_url="https://hub.example.test/v1/oauth/vendor/jira_cloud/callback",
+                    resource_json={"cloud_id": "cloud-1"},
+                )
+            )
 
-        async with session_scope(tenant_id) as session:
-            connector = await services.runtime.open(session, tenant_id, connection.id)
+        async with session_scope(tenant_id, user_id=owner_id) as session:
+            connector = await services.runtime.open(session, caller_for(tenant_id), connection.id)
             report = await connector.check()
             assert report.status == "healthy"
 
-        async with session_scope(tenant_id) as session:
-            persisted = await services.broker.resolve(tenant_id, refresh_ref, session=session)
+        async with session_scope(tenant_id, user_id=owner_id) as session:
+            persisted = await services.broker.resolve(
+                tenant_id,
+                SecretRef(ref=refresh_ref.ref),
+                owner_user_id=connection.owner_user_id,
+                connection_id=connection.id,
+                field_name="refresh_token",
+                session=session,
+            )
             assert persisted == b"rt-2"
-            fresh = await services.runtime.open(session, tenant_id, connection.id)
+
+        async with session_scope(tenant_id, user_id=owner_id) as session:
+            grant = await session.get(VendorOAuthGrant, grant_id)
+            assert grant is not None
+            grant.access_expires_at = datetime.now(UTC) - timedelta(minutes=1)
+
+        async with session_scope(tenant_id, user_id=owner_id) as session:
+            fresh = await services.runtime.open(session, caller_for(tenant_id), connection.id)
             report = await fresh.check()
             assert report.status == "healthy"
 

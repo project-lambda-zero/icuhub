@@ -41,6 +41,7 @@ from icuhub.storage.models import (
     TicketLink,
     TicketRoute,
 )
+from tests.core.helpers import ensure_end_user, user_id_for
 
 AUDITOR_TOKEN = "icuhub_audit0001_secret"
 OPERATOR_TOKEN = "icuhub_opera0001_secret"
@@ -122,12 +123,14 @@ def evidence_api(tmp_path: Path, clean_database: None, monkeypatch: pytest.Monke
         async with session_scope(tenant_id) as session:
             session.add(Tenant(id=tenant_id, slug=f"tenant-{tenant_id.hex[:8]}", display_name="Tenant"))
             await session.flush()
+            await ensure_end_user(session, tenant_id)
             for row in [
                     _account(tenant_id, auditor_id, "auditor", AUDITOR_TOKEN, ["auditor"]),
                     _account(tenant_id, uuid.uuid4(), "operator", OPERATOR_TOKEN, ["operator"]),
                     Connection(
                         id=connection_id,
                         tenant_id=tenant_id,
+                        owner_user_id=user_id_for(tenant_id),
                         kind="sample",
                         slug="source",
                         display_name="Source",

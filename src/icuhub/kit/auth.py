@@ -11,16 +11,17 @@ import base64
 import json
 import ssl
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import KW_ONLY, dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx2
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
-from icuhub.kit._urls import require_https
+from icuhub.kit._urls import origin_of, require_https
 from icuhub.kit.errors import (
     AuthFailed,
     ConfigError,
@@ -39,6 +40,8 @@ __all__ = [
     "HeaderToken",
     "OAuth2ClientCredentials",
     "OAuth2RefreshToken",
+    "RefreshCoordinator",
+    "RefreshTokenLease",
     "SessionLogin",
     "TokenHttp",
     "bind_token_transport",
@@ -46,6 +49,22 @@ __all__ = [
 ]
 
 Clock = Callable[[], datetime]
+
+PersistRefreshedTokens = Callable[[str, str, datetime], Awaitable[None]]
+
+
+@dataclass
+class RefreshTokenLease:
+    """Database-held refresh lease; persistence commits before access-token adoption."""
+
+    refresh_token: str = field(repr=False)
+    access_token: str | None = field(default=None, repr=False)
+    access_expires_at: datetime | None = None
+    persist: PersistRefreshedTokens | None = field(default=None, repr=False)
+    callback_url: str | None = None
+
+
+RefreshCoordinator = Callable[[], AbstractAsyncContextManager[RefreshTokenLease]]
 
 _OAUTH_EXPIRY_SKEW = timedelta(seconds=60)
 _GITHUB_EXPIRY_SKEW = timedelta(minutes=5)
@@ -122,6 +141,7 @@ class TokenHttp:
     verify: ssl.SSLContext = field(repr=False)
     proxy: str | None
     timeout_s: float
+    allow_plain_http_loopback: bool = False
     transport: httpx2.AsyncBaseTransport | None = field(default=None, repr=False)
 
 
@@ -141,6 +161,17 @@ async def _token_request(
     if bound is None:
         raise ConfigError("token endpoint requested before the auth strategy was bound to a connector")
     effective = transport if transport is not None else bound.transport
+    if effective is None:
+        from icuhub.kit.http import EgressPolicy, create_egress_transport  # noqa: PLC0415
+
+        effective = create_egress_transport(
+            verify=bound.verify,
+            proxy=bound.proxy,
+            policy=EgressPolicy.for_base_url(
+                url,
+                allow_plain_http_loopback=bound.allow_plain_http_loopback,
+            ),
+        )
     try:
         async with httpx2.AsyncClient(
             verify=bound.verify,
@@ -237,34 +268,45 @@ class OAuth2ClientCredentials:
 
 @dataclass
 class OAuth2RefreshToken:
-    """OAuth 2.0 refresh-token grant with rotating refresh tokens.
+    """OAuth refresh grant with durable rotation and optional database single-flight.
 
-    The access token is cached until 60 seconds before expiry. Concurrent callers
-    share one token fetch. Rotating refresh tokens invalidate the previous value, so
-    a rotated refresh token is handed to ``on_rotate`` under the single-flight lock,
-    before the new access token is cached or the held refresh token is replaced. If
-    ``on_rotate`` raises, the fetch fails with ``RefreshTokenNotPersisted`` and the
-    rotated value is discarded; memory-only rotation is never used when a persistence
-    callback is configured. Without ``on_rotate`` the rotated value is held in memory.
+    A ``coordinator`` leases the current grant across processes. Fresh access tokens
+    persisted by another worker are reused without another vendor request. Otherwise
+    the vendor response is persisted through the lease, the lease transaction commits,
+    and only then are the access and refresh tokens adopted in memory.
     """
 
     token_url: str
     client_id: str = field(repr=False)
     client_secret: str = field(repr=False)
-    refresh_token: str = field(repr=False)
+    refresh_token: str = field(default="", repr=False)
     _: KW_ONLY
     transport: httpx2.AsyncBaseTransport | None = field(default=None, repr=False)
     clock: Clock = field(default=utc_now, repr=False)
     on_rotate: Callable[[str], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
+    coordinator: RefreshCoordinator | None = field(default=None, repr=False, compare=False)
+    token_payload: Literal["json", "form"] = "json"
+    redirect_uri: str | None = None
+    allow_plain_http_loopback: bool = False
     _bound: TokenHttp | None = field(default=None, init=False, repr=False, compare=False)
     _token: str | None = field(default=None, init=False, repr=False, compare=False)
     _expires_at: datetime | None = field(default=None, init=False, repr=False, compare=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        require_https(self.token_url)
-        if not self.client_id or not self.client_secret or not self.refresh_token:
-            raise ConfigError("OAuth refresh-token grant requires client_id, client_secret, and refresh_token")
+        origin = origin_of(self.token_url)
+        if origin.scheme != "https" and not (
+            self.allow_plain_http_loopback
+            and origin.scheme == "http"
+            and origin.host.rstrip(".") in {"localhost", "127.0.0.1", "::1"}
+        ):
+            require_https(self.token_url)
+        if not self.client_id or not self.client_secret:
+            raise ConfigError("OAuth refresh-token grant requires client_id and client_secret")
+        if self.coordinator is None and not self.refresh_token:
+            raise ConfigError("OAuth refresh-token grant requires refresh_token or a refresh coordinator")
+        if self.coordinator is not None and self.on_rotate is not None:
+            raise ConfigError("coordinator and on_rotate are mutually exclusive")
 
     async def apply(self, request_headers: dict[str, str], method: str, url: str) -> None:
         async with self._lock:
@@ -273,7 +315,7 @@ class OAuth2RefreshToken:
 
     async def refresh(self) -> bool:
         async with self._lock:
-            await self._fetch_locked()
+            await self._fetch_locked(force=True)
         return True
 
     async def _current_token_locked(self) -> str:
@@ -282,21 +324,70 @@ class OAuth2RefreshToken:
                 return self._token
         return await self._fetch_locked()
 
-    async def _fetch_locked(self) -> str:
+    async def _fetch_locked(self, *, force: bool = False) -> str:
+        if self.coordinator is None:
+            return await self._fetch_direct_locked()
+        lease_refresh = self.refresh_token
+        token: str
+        expires_at: datetime
+        async with self.coordinator() as lease:
+            if (
+                not force
+                and lease.access_token is not None
+                and lease.access_expires_at is not None
+                and self.clock() < lease.access_expires_at - _OAUTH_EXPIRY_SKEW
+            ):
+                token = lease.access_token
+                expires_at = lease.access_expires_at
+                lease_refresh = lease.refresh_token
+            else:
+                lease_refresh = lease.refresh_token
+                body = await self._request_refresh(lease_refresh, lease.callback_url)
+                token, expires_at, rotated = self._validated_response(body, lease_refresh)
+                if lease.persist is None:
+                    raise RefreshTokenNotPersisted("refresh lease has no durable persistence callback")
+                try:
+                    await lease.persist(rotated, token, expires_at)
+                except Exception as exc:
+                    raise RefreshTokenNotPersisted(
+                        "vendor rotated the refresh token but the rotated value could not be persisted"
+                    ) from exc
+                lease_refresh = rotated
+        # Reaching this line proves the coordinator committed its independent transaction.
+        self.refresh_token = lease_refresh
+        self._token = token
+        self._expires_at = expires_at
+        return token
+
+    async def _fetch_direct_locked(self) -> str:
+        body = await self._request_refresh(self.refresh_token, self.redirect_uri)
+        token, expires_at, rotated = self._validated_response(body, self.refresh_token)
+        if rotated != self.refresh_token:
+            await self._adopt_rotated_locked(rotated)
+        self._token = token
+        self._expires_at = expires_at
+        return token
+
+    async def _request_refresh(self, refresh_token: str, callback_url: str | None) -> dict[str, Any]:
         payload = {
             "grant_type": "refresh_token",
             "client_id": self.client_id,
             "client_secret": self.client_secret,
-            "refresh_token": self.refresh_token,
+            "refresh_token": refresh_token,
         }
-        body = await _token_request(
+        if callback_url is not None:
+            payload["redirect_uri"] = callback_url
+        kwargs: dict[str, Any] = {"json": payload} if self.token_payload == "json" else {"data": payload}
+        return await _token_request(
             self._bound,
             self.transport,
             "POST",
             self.token_url,
             expected=(200,),
-            json=payload,
+            **kwargs,
         )
+
+    def _validated_response(self, body: Mapping[str, Any], current_refresh: str) -> tuple[str, datetime, str]:
         token = body.get("access_token")
         expires_in = body.get("expires_in")
         if not isinstance(token, str) or not token:
@@ -304,11 +395,9 @@ class OAuth2RefreshToken:
         if isinstance(expires_in, bool) or not isinstance(expires_in, int | float) or expires_in <= 0:
             raise VendorContractError("token response has no positive expires_in")
         rotated = body.get("refresh_token")
-        if isinstance(rotated, str) and rotated:
-            await self._adopt_rotated_locked(rotated)
-        self._token = token
-        self._expires_at = self.clock() + timedelta(seconds=float(expires_in))
-        return token
+        if rotated is not None and (not isinstance(rotated, str) or not rotated):
+            raise VendorContractError("token response has an invalid refresh_token")
+        return token, self.clock() + timedelta(seconds=float(expires_in)), rotated or current_refresh
 
     async def _adopt_rotated_locked(self, rotated: str) -> None:
         if self.on_rotate is None:

@@ -14,10 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from icuhub.api.auth import require_roles
+from icuhub.api.auth import require_direct, require_roles, require_scopes
 from icuhub.api.problems import ProblemError
 from icuhub.api.rest.deps import (
-    CallerDep,
     ServicesDep,
     TenantSession,
     connector_registry,
@@ -26,12 +25,18 @@ from icuhub.api.rest.deps import (
 from icuhub.core.actions import decide
 from icuhub.core.audit import verify_chain
 from icuhub.core.auth_types import Caller
-from icuhub.core.connections import get_connection, rotate_secret
+from icuhub.core.connections import (
+    get_connection,
+    owner_predicates,
+    rotate_secret,
+    secret_fields,
+)
 from icuhub.core.policy import PolicyInput, evaluate
 from icuhub.core.services import Services
 from icuhub.core.sync import submit_import, trigger_sync
 from icuhub.core.webhooks import create_endpoint, rotate_endpoint
-from icuhub.storage.models import ActionRequest, PolicyRule, TicketRoute
+from icuhub.kit.manifest import build_manifest
+from icuhub.storage.models import ActionRequest, Connection, PolicyRule, TicketRoute
 
 __all__ = ["router"]
 
@@ -40,7 +45,7 @@ _MAX_REPORT_BYTES = 64 * 1024 * 1024
 
 
 @router.get("/connectors")
-async def catalog(caller: Caller = CallerDep) -> list[dict[str, Any]]:
+async def catalog(caller: Caller = Depends(require_scopes("connections:read"))) -> list[dict[str, Any]]:
     return [
         {
             "kind": cls.kind,
@@ -55,11 +60,33 @@ async def catalog(caller: Caller = CallerDep) -> list[dict[str, Any]]:
     ]
 
 
+@router.get("/connectors/{kind}/manifest")
+async def connector_manifest(
+    kind: str, caller: Caller = Depends(require_scopes("connections:read"))
+) -> dict[str, Any]:
+    cls = connector_registry().get(kind)
+    if cls is None:
+        raise ProblemError(404, "not-found", "Not found", "unknown connector kind")
+    manifest = build_manifest(cls)
+    manifest["display_name"] = cls.display_name
+    enrollment = manifest.setdefault("enrollment", {})
+    enrollment.update({
+        "ownership": "personal",
+        "config_submission": "nonsecret fields only",
+        "secret_submission": "secrets object keyed by writeOnly config field",
+        "secret_fields": sorted(secret_fields(cls)),
+        "auth_modes": list(cls.auth_modes),
+    })
+    return manifest
+
+
 @router.get("/connections/{connection_id}/operations")
 async def available_operations(
-    connection_id: str, caller: Caller = CallerDep, session: AsyncSession = TenantSession
+    connection_id: str,
+    caller: Caller = Depends(require_scopes("connections:read")),
+    session: AsyncSession = TenantSession,
 ) -> list[dict[str, Any]]:
-    row = await get_connection(session, caller.tenant_id, parse_uuid(connection_id))
+    row = await get_connection(session, caller, parse_uuid(connection_id))
     cls = connector_registry().get(row.kind)
     if cls is None:
         raise ProblemError(404, "not-found", "Not found", "unknown connector kind")
@@ -94,10 +121,18 @@ async def available_operations(
 
 @router.get("/actions/{action_id}")
 async def action_state(
-    action_id: str, caller: Caller = CallerDep, session: AsyncSession = TenantSession
+    action_id: str,
+    caller: Caller = Depends(require_scopes("actions:execute")),
+    session: AsyncSession = TenantSession,
 ) -> dict[str, Any]:
-    row = await session.get(ActionRequest, parse_uuid(action_id))
-    if row is None or row.tenant_id != caller.tenant_id:
+    row = (
+        await session.execute(
+            select(ActionRequest)
+            .join(Connection, ActionRequest.connection_id == Connection.id)
+            .where(ActionRequest.id == parse_uuid(action_id), *owner_predicates(caller))
+        )
+    ).scalar_one_or_none()
+    if row is None:
         raise ProblemError(404, "not-found", "Not found", "action not found")
     return {
         "id": str(row.id),
@@ -127,11 +162,11 @@ class SyncBody(BaseModel):
 async def sync_now(
     connection_id: str,
     body: SyncBody,
-    caller: Caller = CallerDep,
+    caller: Caller = Depends(require_direct()),
     session: AsyncSession = TenantSession,
     services: Services = ServicesDep,
 ) -> dict[str, Any]:
-    row = await get_connection(session, caller.tenant_id, parse_uuid(connection_id))
+    row = await get_connection(session, caller, parse_uuid(connection_id))
     cls = services.runtime._class(row)
     if body.stream not in cls.streams():
         raise ProblemError(404, "not-found", "Not found", f"{row.kind} has no stream {body.stream!r}")
@@ -155,7 +190,7 @@ async def upload_report(
     request: Request,
     importer: str = Query(...),
     filename: str = Query(default="report.bin"),
-    caller: Caller = CallerDep,
+    caller: Caller = Depends(require_direct()),
     session: AsyncSession = TenantSession,
 ) -> dict[str, Any]:
     data = await request.body()
@@ -197,14 +232,20 @@ async def _decide(
 
 @router.post("/approvals/{approval_id}/approve")
 async def approve(
-    approval_id: str, body: DecisionBody, caller: Caller = CallerDep, session: AsyncSession = TenantSession
+    approval_id: str,
+    body: DecisionBody,
+    caller: Caller = Depends(require_direct()),
+    session: AsyncSession = TenantSession,
 ) -> dict[str, Any]:
     return await _decide(approval_id, "approved", body, caller, session)
 
 
 @router.post("/approvals/{approval_id}/reject")
 async def reject(
-    approval_id: str, body: DecisionBody, caller: Caller = CallerDep, session: AsyncSession = TenantSession
+    approval_id: str,
+    body: DecisionBody,
+    caller: Caller = Depends(require_direct()),
+    session: AsyncSession = TenantSession,
 ) -> dict[str, Any]:
     return await _decide(approval_id, "rejected", body, caller, session)
 
@@ -274,8 +315,16 @@ def _route_out(row: TicketRoute) -> dict[str, Any]:
 
 
 @router.get("/routes")
-async def list_routes(caller: Caller = CallerDep, session: AsyncSession = TenantSession) -> list[dict[str, Any]]:
-    rows = (await session.scalars(select(TicketRoute).where(TicketRoute.tenant_id == caller.tenant_id))).all()
+async def list_routes(
+    caller: Caller = Depends(require_direct()), session: AsyncSession = TenantSession
+) -> list[dict[str, Any]]:
+    rows = (
+        await session.scalars(
+            select(TicketRoute)
+            .join(Connection, TicketRoute.connection_id == Connection.id)
+            .where(*owner_predicates(caller))
+        )
+    ).all()
     return [_route_out(row) for row in rows]
 
 
@@ -286,7 +335,7 @@ async def create_route(
     session: AsyncSession = TenantSession,
     services: Services = ServicesDep,
 ) -> dict[str, Any]:
-    connection = await get_connection(session, caller.tenant_id, parse_uuid(body.connection_id))
+    connection = await get_connection(session, caller, parse_uuid(body.connection_id))
     cls = services.runtime._class(connection)
     if body.action not in cls.actions():
         raise ProblemError(400, "unknown-action", "Unknown action", f"{connection.kind} has no action {body.action!r}")
@@ -315,6 +364,7 @@ async def patch_route(
     row = await session.get(TicketRoute, parse_uuid(route_id))
     if row is None or row.tenant_id != caller.tenant_id:
         raise ProblemError(404, "not-found", "Not found", "route not found")
+    await get_connection(session, caller, row.connection_id)
     for key, value in body.model_dump(exclude_unset=True).items():
         setattr(row, {"match": "match_json", "template": "template_json", "status_policy": "status_policy_json"}.get(key, key), value)
     await session.flush()
@@ -330,6 +380,7 @@ async def delete_route(
     row = await session.get(TicketRoute, parse_uuid(route_id))
     if row is None or row.tenant_id != caller.tenant_id:
         raise ProblemError(404, "not-found", "Not found", "route not found")
+    await get_connection(session, caller, row.connection_id)
     await session.delete(row)
 
 
@@ -364,7 +415,7 @@ class CredentialBody(BaseModel):
 async def write_credential(
     connection_id: str,
     body: CredentialBody,
-    caller: Caller = CallerDep,
+    caller: Caller = Depends(require_scopes("connections:manage")),
     session: AsyncSession = TenantSession,
     services: Services = ServicesDep,
 ) -> None:

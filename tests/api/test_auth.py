@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import time
+import uuid
 from collections.abc import Iterator
 from typing import Any
 
@@ -14,7 +15,9 @@ from authlib.jose import JsonWebKey, jwt
 
 import icuhub.api.auth as auth
 from icuhub.api.app import create_app
+from icuhub.api.consumer_auth import consumer_caller
 from icuhub.api.problems import AuthenticationError
+from icuhub.core.consumer_oauth import ConsumerIdentity
 from icuhub.settings import get_settings
 
 OIDC_ISSUER = "https://idp.example.test"
@@ -174,3 +177,20 @@ def test_authenticate_raises_generic_error_on_forged_token(oidc_private: Any) ->
     with pytest.raises(AuthenticationError) as info:
         asyncio.run(auth.authenticate({"authorization": f"Bearer {token}"}))
     assert info.value.detail == "invalid credentials"
+
+
+def test_consumer_caller_never_inherits_user_management_authority() -> None:
+    identity = ConsumerIdentity(
+        tenant_id=uuid.uuid4(),
+        user_id=uuid.uuid4(),
+        client_id="aila-test",
+        grant_id=uuid.uuid4(),
+        audience="icuhub-api",
+        scopes=("connections:read",),
+        roles=frozenset({"admin", "operator", "approver"}),
+        groups=frozenset({"secops"}),
+    )
+    caller = consumer_caller(identity)
+    assert caller.roles == frozenset()
+    assert caller.groups == frozenset()
+    assert caller.scopes == frozenset({"connections:read"})

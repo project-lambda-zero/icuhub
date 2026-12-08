@@ -11,7 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from icuhub.core.actions import submit_action
 from icuhub.core.auth_types import Caller
+from icuhub.core.connections import (
+    connection_execution_caller,
+    execution_caller,
+    get_connection,
+    owner_predicates,
+)
 from icuhub.core.outbox import add_event
+from icuhub.kit.errors import NotFound
 from icuhub.kit.types import TicketRecord
 from icuhub.storage.models import (
     ActionRequest,
@@ -132,7 +139,7 @@ async def case_event(session: AsyncSession, case: CorrelationCase) -> None:
     )
 
 
-async def evaluate_routes(session: AsyncSession, case: CorrelationCase) -> list[uuid.UUID]:
+async def evaluate_routes(session: AsyncSession, case: CorrelationCase, caller: Caller) -> list[uuid.UUID]:
     """Create at most one ticket per (route, case); repeated evaluation is a no-op."""
     members = (
         (await session.execute(select(CaseMember).where(CaseMember.case_id == case.id))).scalars().all()
@@ -154,7 +161,7 @@ async def evaluate_routes(session: AsyncSession, case: CorrelationCase) -> list[
     kind_by_connection = {
         row.id: row.kind
         for row in (
-            await session.execute(select(Connection).where(Connection.tenant_id == case.tenant_id))
+            await session.execute(select(Connection).where(*owner_predicates(caller)))
         )
         .scalars()
         .all()
@@ -162,6 +169,10 @@ async def evaluate_routes(session: AsyncSession, case: CorrelationCase) -> list[
     created: list[uuid.UUID] = []
     for route in routes:
         if not route.enabled or not route_matches(route, case, findings, kind_by_connection):
+            continue
+        try:
+            await get_connection(session, caller, route.connection_id)
+        except NotFound:
             continue
         existing = (
             await session.execute(
@@ -180,10 +191,15 @@ async def evaluate_routes(session: AsyncSession, case: CorrelationCase) -> list[
         )
         session.add(link)
         await session.flush()
-        caller = Caller(id=f"route:{route.name}", tenant_id=case.tenant_id, roles=frozenset({"system"}))
+        route_caller = Caller(
+            id=f"route:{route.name}",
+            tenant_id=case.tenant_id,
+            user_id=caller.user_id,
+            roles=frozenset({"system"}),
+        )
         request = await submit_action(
             session,
-            caller,
+            route_caller,
             route.connection_id,
             route.action,
             render_ticket(route, case, findings),
@@ -272,7 +288,10 @@ async def on_ticket_record(session: AsyncSession, connection: Any, record: Ticke
         case.updated_at = datetime.now(UTC)
         await case_event(session, case)
     if route is not None and previous_category != record.status_category:
-        await _request_source_actions(session, link, case, route, record.status_category)
+        route_connection = await session.get(Connection, route.connection_id)
+        if route_connection is not None:
+            caller = connection_execution_caller(route_connection, caller_id=f"route:{route.name}")
+            await _request_source_actions(session, link, case, route, record.status_category, caller)
     return link
 
 
@@ -282,6 +301,7 @@ async def _request_source_actions(
     case: CorrelationCase,
     route: TicketRoute,
     status_category: str,
+    caller: Caller,
 ) -> None:
     """Turn an authoritative tracker transition into governed source actions (F2).
 
@@ -301,8 +321,11 @@ async def _request_source_actions(
             .order_by(Finding.id)
         )
     ).scalars().all()
-    caller = Caller(id=f"route:{route.name}", tenant_id=case.tenant_id, roles=frozenset({"system"}))
     for finding in members:
+        try:
+            await get_connection(session, caller, uuid.UUID(config["connection_id"]))
+        except NotFound:
+            continue
         revision = _dotted_get(finding.ocsf_json or {}, config["source_revision_path"])
         if revision is None:
             continue
@@ -341,11 +364,12 @@ async def run_route_case_job(payload: dict[str, Any], lease: Any = None) -> dict
     """Worker handler for the ``route_case`` job kind."""
     from icuhub.storage.db import session_scope  # noqa: PLC0415
 
-    async with session_scope(uuid.UUID(payload["tenant_id"])) as session:
+    caller = execution_caller(payload, caller_id="route-worker")
+    async with session_scope(caller.tenant_id, user_id=caller.user_id) as session:
         case = await session.get(CorrelationCase, uuid.UUID(payload["case_id"]))
         if case is None:
             return {"skipped": True}
-        created = await evaluate_routes(session, case)
+        created = await evaluate_routes(session, case, caller)
     return {"links": [str(x) for x in created]}
 
 

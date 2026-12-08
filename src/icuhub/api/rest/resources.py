@@ -16,13 +16,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from icuhub.api.auth import require_roles
+from icuhub.api.auth import require_direct, require_roles
 from icuhub.api.problems import ProblemError
-from icuhub.api.rest.deps import CallerDep, TenantSession, parse_uuid
+from icuhub.api.rest.deps import TenantSession, parse_uuid
 from icuhub.core.actions import decide
 from icuhub.core.auth_types import Caller
+from icuhub.core.connections import owner_predicates
 from icuhub.core.evidence_export import EvidenceExportError, export_evidence_bundle
-from icuhub.storage.models import Approval, AuditRecord, CorrelationCase, Finding, PolicyRule
+from icuhub.storage.models import Approval, AuditRecord, Connection, CorrelationCase, Finding, PolicyRule
 
 __all__ = ["router"]
 
@@ -71,10 +72,12 @@ async def list_findings(
     connection_id: str | None = None,
     status: str | None = None,
     limit: int = Query(default=100, ge=1, le=_PAGE_MAX),
-    caller: Caller = CallerDep,
+    caller: Caller = Depends(require_direct()),
     session: AsyncSession = TenantSession,
 ) -> list[FindingOut]:
     stmt = select(Finding).where(Finding.tenant_id == caller.tenant_id)
+    if caller.user_id is not None:
+        stmt = stmt.join(Connection, Finding.connection_id == Connection.id).where(*owner_predicates(caller))
     if connection_id is not None:
         stmt = stmt.where(Finding.connection_id == parse_uuid(connection_id))
     if status is not None:
@@ -116,7 +119,7 @@ class DecisionBody(BaseModel):
 @router.get("/approvals")
 async def list_approvals(
     limit: int = Query(default=100, ge=1, le=_PAGE_MAX),
-    caller: Caller = CallerDep,
+    caller: Caller = Depends(require_direct()),
     session: AsyncSession = TenantSession,
 ) -> list[ApprovalOut]:
     """Pending approvals routed to a group the caller belongs to, plus ungrouped ones."""
@@ -148,7 +151,7 @@ async def list_approvals(
 async def decide_approval(
     approval_id: str,
     body: DecisionBody,
-    caller: Caller = CallerDep,
+    caller: Caller = Depends(require_direct()),
     session: AsyncSession = TenantSession,
 ) -> dict[str, Any]:
     request = await decide(
@@ -192,7 +195,9 @@ def _policy_out(row: PolicyRule) -> PolicyRuleOut:
 
 
 @router.get("/policy/rules")
-async def list_rules(caller: Caller = CallerDep, session: AsyncSession = TenantSession) -> list[PolicyRuleOut]:
+async def list_rules(
+    caller: Caller = Depends(require_direct()), session: AsyncSession = TenantSession
+) -> list[PolicyRuleOut]:
     rows = (
         await session.scalars(
             select(PolicyRule)

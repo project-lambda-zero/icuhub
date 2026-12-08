@@ -697,6 +697,7 @@
         "type": "string"
       },
       "base_url": {
+        "default": "https://api.atlassian.com",
         "title": "Base Url",
         "type": "string"
       },
@@ -815,18 +816,6 @@
         "default": null,
         "title": "Proxy Url"
       },
-      "refresh_token": {
-        "anyOf": [
-          {
-            "$ref": "#/$defs/SecretRef"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "writeOnly": true
-      },
       "timeout_s": {
         "default": 30,
         "exclusiveMinimum": 0,
@@ -834,11 +823,19 @@
         "type": "number"
       }
     },
-    "required": [
-      "base_url"
-    ],
     "title": "JiraCloudConfig",
     "type": "object"
+  },
+  "enrollment": {
+    "oauth": {
+      "scopes": [
+        "read:jira-work",
+        "write:jira-work",
+        "manage:jira-webhook",
+        "offline_access"
+      ],
+      "supported": true
+    }
   },
   "flows": [
     "F-029",

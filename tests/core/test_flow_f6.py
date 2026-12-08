@@ -50,6 +50,7 @@ from icuhub.storage.models import (
     SourceRecord as SourceRecordRow,
 )
 from icuhub.workers.main import run_once
+from tests.core.helpers import caller_for, ensure_end_user, user_id_for
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "openshift" / "mappers"
 ARCHER_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "archer" / "actions"
@@ -82,11 +83,11 @@ def _fixture(name: str) -> dict[str, Any]:
 
 
 def _caller(tenant_id: uuid.UUID, name: str = "admin") -> Caller:
-    return Caller(id=name, tenant_id=tenant_id, roles=frozenset({"admin"}), groups=frozenset({"secops"}))
+    return caller_for(tenant_id, name)
 
 
 def _approver(tenant_id: uuid.UUID) -> Caller:
-    return Caller(id="approver", tenant_id=tenant_id, roles=frozenset({"approver"}), groups=frozenset({"secops"}))
+    return caller_for(tenant_id, "approver", roles={"approver"})
 
 
 def _services(tmp_path: Path, transport: RouteTransport) -> Any:
@@ -109,15 +110,15 @@ async def _connection(
     config: dict[str, Any],
     secrets: dict[str, str],
 ) -> Any:
+    await ensure_end_user(session, tenant_id)
     return await create_connection(
         session,
-        tenant_id,
+        _caller(tenant_id),
         kind=kind,
         slug=f"{kind}-{uuid.uuid4().hex[:8]}",
         display_name=kind,
         config=config,
         secrets=secrets,
-        caller=_caller(tenant_id),
         registry=CONNECTORS,
         broker=services.broker,
     )
@@ -127,7 +128,6 @@ def _openshift_config() -> dict[str, Any]:
     return {
         "base_url": BASE_URL,
         "cluster_name": "prod",
-        "bearer_token": {"ref": "cluster-token"},
         "write_enabled": True,
         "destructive_enabled": True,
     }
@@ -153,7 +153,6 @@ async def _seed_openshift(
                     "base_url": JIRA_BASE,
                     "auth_method": "basic",
                     "account_email": "svc-automation@example.test",
-                    "api_token": {"ref": "jira-token"},
                     "jql": "project = ICU",
                 },
                 {"api_token": "jira-secret"},
@@ -379,7 +378,7 @@ def test_f6_scc_posture_tracker_remediation_and_signed_evidence(
             correlation_id=str(case_id),
         )
         assert _writes(transport, "PATCH", SCC_PATH) == []
-        assert (await run_apply_job({"action_request_id": str(remediation.id), "tenant_id": str(tenant_id)})) == {
+        assert (await run_apply_job({"action_request_id": str(remediation.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})) == {
             "state": "succeeded"
         }
         assert len(_writes(transport, "PATCH", SCC_PATH)) == 1
@@ -490,7 +489,6 @@ def test_f6_archer_route_fields_and_source_independent_closure(tmp_path: Any, cl
                     "base_url": "https://archer.example.test",
                     "instance_name": "default",
                     "user": "api-user",
-                    "password": {"ref": "archer-password"},
                     "record_types": ARCHER_RECORD_TYPES,
                     "write_enabled": True,
                     "destructive_enabled": True,
@@ -602,7 +600,7 @@ def test_f6_stale_scc_plan_is_rejected_without_vendor_write(tmp_path: Any, clean
             },
         )
         state["scc"]["metadata"]["resourceVersion"] = "206"
-        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id)}
+        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))}
         assert await run_apply_job(payload) == {"state": "stale_plan"}
         assert (await run_apply_job(payload))["skipped"] is True
         assert _writes(transport, "PATCH", SCC_PATH) == []
@@ -694,7 +692,7 @@ def test_f6_accepted_build_never_repeats_instantiate(tmp_path: Any, clean_databa
         tenant_id = uuid.uuid4()
         cluster, _ = await _seed_openshift(services, tenant_id)
         request = await _build_request(services, tenant_id, cluster)
-        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id)}
+        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))}
         assert await run_apply_job(payload) == {"state": "accepted_async"}
         assert (await run_apply_job(payload))["skipped"] is True
         assert (await run_reconcile_job(payload))["state"] == "accepted_async"
@@ -719,7 +717,7 @@ def test_f6_timed_out_build_reconciles_window_without_duplicate(tmp_path: Any, c
         tenant_id = uuid.uuid4()
         cluster, _ = await _seed_openshift(services, tenant_id)
         request = await _build_request(services, tenant_id, cluster)
-        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id)}
+        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))}
         assert await run_apply_job(payload) == {"state": "outcome_unknown"}
         assert await run_reconcile_job(payload) == {"state": "succeeded"}
         assert (await run_apply_job(payload))["skipped"] is True
@@ -743,7 +741,7 @@ def test_f6_ambiguous_build_window_fails_without_second_instantiate(tmp_path: An
         tenant_id = uuid.uuid4()
         cluster, _ = await _seed_openshift(services, tenant_id)
         request = await _build_request(services, tenant_id, cluster)
-        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id)}
+        payload = {"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))}
         assert await run_apply_job(payload) == {"state": "outcome_unknown"}
         assert (await run_reconcile_job(payload))["state"] == "failed"
         assert state["instantiate_posts"] == 1
@@ -792,8 +790,24 @@ def test_f6_route_tls_redacts_raw_and_action_evidence(
         tenant_id = uuid.uuid4()
         cluster, _ = await _seed_openshift(services, tenant_id)
         async with session_scope(tenant_id) as session:
-            cert_ref = await services.broker.store(tenant_id, "route-cert", b"NEW_ROUTE_CERTIFICATE_PEM", session=session)
-            key_ref = await services.broker.store(tenant_id, "route-key", b"NEW_ROUTE_PRIVATE_KEY_PEM", session=session)
+            cert_ref = await services.broker.store(
+                tenant_id,
+                "route-cert",
+                b"NEW_ROUTE_CERTIFICATE_PEM",
+                owner_user_id=cluster.owner_user_id,
+                connection_id=cluster.id,
+                field_name="certificate",
+                session=session,
+            )
+            key_ref = await services.broker.store(
+                tenant_id,
+                "route-key",
+                b"NEW_ROUTE_PRIVATE_KEY_PEM",
+                owner_user_id=cluster.owner_user_id,
+                connection_id=cluster.id,
+                field_name="private_key",
+                session=session,
+            )
             await trigger_sync(session, _caller(tenant_id), cluster.id, "route_assessment_snapshot", mode="full")
         await run_once(queues=("sync", "tickets"), max_jobs=10)
         _, case = await _open_compliance_case(tenant_id)
@@ -816,7 +830,7 @@ def test_f6_route_tls_redacts_raw_and_action_evidence(
             },
             correlation_id=str(case_id),
         )
-        assert (await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id)})) == {
+        assert (await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})) == {
             "state": "succeeded"
         }
         assert len(_writes(transport, "PATCH", ROUTE_PATH)) == 1

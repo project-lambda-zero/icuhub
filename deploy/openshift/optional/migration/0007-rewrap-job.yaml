@@ -1,0 +1,74 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: icuhub-migrate-rewrap
+  namespace: icuhub
+  labels:
+    app.kubernetes.io/name: icuhub
+    app.kubernetes.io/part-of: icuhub
+    app.kubernetes.io/component: migrate
+    app.kubernetes.io/rewrap-credentials: "true"
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 900
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: icuhub
+        app.kubernetes.io/part-of: icuhub
+        app.kubernetes.io/component: migrate
+        app.kubernetes.io/rewrap-credentials: "true"
+    spec:
+      serviceAccountName: icuhub-runtime
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: icuhub
+          command: ["python", "-m", "icuhub", "migrate", "--to", "0007_personal_identity_backfill"]
+          envFrom:
+            - configMapRef:
+                name: icuhub-config
+          env:
+            - name: ICUHUB_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: icuhub-migrate-db
+                  key: database-url
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: openbao-token
+              mountPath: /var/run/icuhub/runtime
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: openbao-token
+          secret:
+            secretName: icuhub-openbao
+            defaultMode: 288
+            items:
+              - key: openbao-token
+                path: openbao-token

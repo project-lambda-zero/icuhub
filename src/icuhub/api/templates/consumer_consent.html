@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Authorize ICUHUB consumer</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem; color: #172033; }
+    fieldset { border: 1px solid #b9c2d0; border-radius: .4rem; margin: 1.5rem 0; padding: 1rem; }
+    label { display: block; margin: .8rem 0; }
+    .meta { color: #46536a; overflow-wrap: anywhere; }
+    .actions { display: flex; gap: 1rem; }
+    button { padding: .65rem 1rem; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>Authorize $client_name</h1>
+  <p class="meta">Signed-in user: $user_name</p>
+  <p>$client_name is requesting an offline grant with these scopes:</p>
+  <ul>$scope_items</ul>
+  <p>Select the personal connections this grant may use. Connections created later are not included.</p>
+  <form method="post" action="/oauth/authorize">
+    $hidden_fields
+    <fieldset>
+      <legend>Personal connections</legend>
+      $connection_fields
+    </fieldset>
+    <p class="meta">This authorization request expires at $expires_at.</p>
+    <div class="actions">
+      <button type="submit" name="consent" value="approve" $approve_disabled>Approve selected connections</button>
+      <button type="submit" name="consent" value="deny">Deny</button>
+    </div>
+  </form>
+</body>
+</html>

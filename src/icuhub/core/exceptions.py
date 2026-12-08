@@ -37,10 +37,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from icuhub.core.actions import submit_action
-from icuhub.core.auth_types import Caller
+from icuhub.core.connections import connection_execution_caller, execution_caller
 from icuhub.core.queue import DuplicateActiveJob, enqueue
 from icuhub.core.sync import trigger_sync
 from icuhub.core.tickets import case_event, render_arg
+from icuhub.kit.errors import PermissionDenied
 from icuhub.kit.types import SourceRecord
 from icuhub.storage.db import session_scope
 from icuhub.storage.models import ActionRequest, CaseMember, Connection, CorrelationCase, Finding
@@ -71,7 +72,7 @@ _REVERSED: Final = frozenset({"succeeded", "no_op"})
 # Suppression end states that are not resubmitted automatically for the same digest. A human denial
 # or rejection is not overridden, failures are not retried in a loop, and an expired approval waits
 # for a new Archer decision (a new revision or expiry produces a new digest).
-_DEAD_FOR_WANTED: Final = frozenset({"denied", "rejected", "expired", "failed", "stale_plan", "previewed"})
+_DEAD_FOR_WANTED: Final = frozenset({"denied", "rejected", "expired", "failed", "stale_plan", "previewed", "revoked"})
 
 
 class SuppressionPolicyError(RuntimeError):
@@ -160,10 +161,6 @@ def _policy(connection: Connection | None) -> _SuppressionPolicy | None:
     return _SuppressionPolicy(raw["action"], raw["args"], raw["reversal_action"], raw["reversal_args"])
 
 
-def _caller(case: CorrelationCase) -> Caller:
-    return Caller(id=CALLER_ID, tenant_id=case.tenant_id, roles=frozenset({"system"}))
-
-
 def _digest(revision: str, expires_at: datetime) -> str:
     return hashlib.sha256(f"{revision}|{expires_at.astimezone(UTC).isoformat()}".encode()).hexdigest()[:32]
 
@@ -244,13 +241,14 @@ async def _find_reversal(session: AsyncSession, case: CorrelationCase, request: 
 async def _submit_reversal(
     session: AsyncSession, case: CorrelationCase, request: ActionRequest, finding: Finding
 ) -> ActionRequest:
-    policy = _policy(await session.get(Connection, request.connection_id))
-    if policy is None:
+    connection = await session.get(Connection, request.connection_id)
+    policy = _policy(connection)
+    if policy is None or connection is None:
         raise SuppressionPolicyError(f"cannot reverse suppression {request.id}: connection has no suppression policy")
     values = {"source_uid": finding.source_uid or "", "exception_revision": case.exception_revision or ""}
     return await submit_action(
         session,
-        _caller(case),
+        connection_execution_caller(connection, caller_id=CALLER_ID),
         request.connection_id,
         policy.reversal_action,
         {key: render_arg(value, values) for key, value in policy.reversal_args.items()},
@@ -318,8 +316,9 @@ async def _converge_finding(
         return blocking, settled
     if wanted.digest in live or wanted.digest in dead:
         return blocking, settled
-    policy = _policy(await session.get(Connection, finding.connection_id))
-    if policy is None:
+    connection = await session.get(Connection, finding.connection_id)
+    policy = _policy(connection)
+    if policy is None or connection is None:
         _log.warning("connection has no suppression policy; approved finding not suppressed (finding=%s)", finding.id)
         return blocking, settled
     epoch = sum(1 for request in requests if _parse_suppression_key(request.idempotency_key)[1] == wanted.digest)
@@ -330,7 +329,7 @@ async def _converge_finding(
     }
     submitted = await submit_action(
         session,
-        _caller(case),
+        connection_execution_caller(connection, caller_id=CALLER_ID),
         finding.connection_id,
         policy.action,
         {key: render_arg(value, values) for key, value in policy.args.items()},
@@ -348,10 +347,14 @@ async def _enqueue_reconcile(session: AsyncSession, case: CorrelationCase, findi
         if key in seen:
             continue
         seen.add(key)
+        connection = await session.get(Connection, finding.connection_id)
+        if connection is None:
+            _log.warning("cannot reconcile missing connection %s for finding %s", finding.connection_id, finding.id)
+            continue
         try:
             await trigger_sync(
                 session,
-                _caller(case),
+                connection_execution_caller(connection, caller_id=CALLER_ID),
                 finding.connection_id,
                 finding.stream,
                 target_id=finding.target_id,
@@ -361,10 +364,14 @@ async def _enqueue_reconcile(session: AsyncSession, case: CorrelationCase, findi
             continue
 
 
-async def _schedule_expiry(session: AsyncSession, case: CorrelationCase, *, rearm: bool = False) -> None:
+async def _schedule_expiry(
+    session: AsyncSession, case: CorrelationCase, *, user_id: uuid.UUID | None, rearm: bool = False
+) -> None:
     expires_at = case.exception_expires_at
     if expires_at is None:
         return
+    if user_id is None:
+        raise PermissionDenied("exception expiry requires a connection owner")
     key = f"{case.tenant_id}:{EXPIRY_KIND}:{case.id}:{expires_at.isoformat()}"
     if rearm:
         # The running job holds ``key``. A rearmed job needs its own key to be queued behind it.
@@ -374,7 +381,12 @@ async def _schedule_expiry(session: AsyncSession, case: CorrelationCase, *, rear
             session,
             "actions",
             EXPIRY_KIND,
-            {"tenant_id": str(case.tenant_id), "case_id": str(case.id), "scheduled_for": expires_at.isoformat()},
+            {
+                "tenant_id": str(case.tenant_id),
+                "user_id": str(user_id),
+                "case_id": str(case.id),
+                "scheduled_for": expires_at.isoformat(),
+            },
             tenant_id=case.tenant_id,
             run_at=expires_at,
             dedupe_key=key,
@@ -473,7 +485,7 @@ async def on_exception_decision(
     if previous != state:
         await case_event(session, case)
     if state == "approved":
-        await _schedule_expiry(session, case)
+        await _schedule_expiry(session, case, user_id=connection.owner_user_id)
     await converge_case(session, case.id, ended=previous != state and state in {"rejected", "expired"})
     return case
 
@@ -491,17 +503,18 @@ async def converge_after_terminal(session: AsyncSession, request: ActionRequest)
 
 async def run_exception_expiry_job(payload: dict[str, Any], lease: Any = None) -> dict[str, int]:
     """Expire an approval at its scheduled instant. Stale jobs are no-ops; early jobs rearm."""
-    tenant_id = uuid.UUID(payload["tenant_id"])
+    caller = execution_caller(payload, caller_id=CALLER_ID)
+    tenant_id = caller.tenant_id
     case_id = uuid.UUID(payload["case_id"])
     scheduled_for = datetime.fromisoformat(payload["scheduled_for"])
-    async with session_scope(tenant_id) as session:
+    async with session_scope(tenant_id, user_id=caller.user_id) as session:
         case = (
             await session.execute(select(CorrelationCase).where(CorrelationCase.id == case_id).with_for_update())
         ).scalar_one_or_none()
         if case is None or case.exception_state != "approved" or case.exception_expires_at != scheduled_for:
             return {"expired": 0}
         if scheduled_for > datetime.now(UTC):
-            await _schedule_expiry(session, case, rearm=True)
+            await _schedule_expiry(session, case, user_id=caller.user_id, rearm=True)
             return {"expired": 0}
         case.exception_state = "expired"
         await case_event(session, case)

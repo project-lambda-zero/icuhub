@@ -28,7 +28,7 @@ from icuhub.storage.models import (
     TicketLink,
     TicketRoute,
 )
-from tests.core.helpers import caller_for, finding, make_services, new_connection, vendor_transport
+from tests.core.helpers import caller_for, finding, make_services, new_connection, user_id_for, vendor_transport
 
 
 async def _finding_row(connection: Connection, uid: str, severity: int = 4) -> Finding:
@@ -89,7 +89,7 @@ def test_one_ticket_per_case_status_and_echo(tmp_path: Any, clean_database: None
             case = await link_finding(session, first)
             same = await link_finding(session, second)
             assert same.id == case.id, "two vendors must share one case"
-            created = await evaluate_routes(session, case)
+            created = await evaluate_routes(session, case, caller_for(tenant_id))
             assert len(created) == 1
             assert (await session.execute(select(TicketLink))).scalars().one().state == "pending_approval"
             request = (await session.execute(select(ActionRequest))).scalars().one()
@@ -97,13 +97,13 @@ def test_one_ticket_per_case_status_and_echo(tmp_path: Any, clean_database: None
             await decide(session, caller_for(tenant_id, "approver", roles={"approver"}), approval.id, "approved")
             assert request.state == "approved"
         async with session_scope(tenant_id) as session:
-            result = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id)})
+            result = await run_apply_job({"action_request_id": str(request.id), "tenant_id": str(tenant_id), "user_id": str(user_id_for(tenant_id))})
             assert result["state"] == "succeeded"
             link = (await session.execute(select(TicketLink))).scalars().one()
             assert link.remote_key == "ISSUE-1"
             assert link.state == "succeeded"
             assert len(state["issues"]) == 1
-            created_again = await evaluate_routes(session, await session.get(CorrelationCase, case.id))
+            created_again = await evaluate_routes(session, await session.get(CorrelationCase, case.id), caller_for(tenant_id))
             assert created_again == [], "second evaluation must not create a second ticket"
         async with session_scope(tenant_id) as session:
             link = (await session.execute(select(TicketLink))).scalars().one()

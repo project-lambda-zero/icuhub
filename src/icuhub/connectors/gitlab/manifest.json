@@ -552,7 +552,8 @@
   ],
   "auth": [
     "HeaderToken",
-    "BearerToken"
+    "BearerToken",
+    "OAuth2RefreshToken"
   ],
   "capabilities": [
     "SourceControl",
@@ -584,7 +585,15 @@
     "description": "GitLab.com configuration; rejects any API root that is not the gitlab.com host.",
     "properties": {
       "access_token": {
-        "$ref": "#/$defs/SecretRef",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
         "writeOnly": true
       },
       "allow_plain_http_loopback": {
@@ -597,6 +606,7 @@
         "enum": [
           "private_token",
           "oauth_bearer",
+          "oauth2_authorization_code",
           "job_token"
         ],
         "title": "Auth Method",
@@ -633,7 +643,31 @@
         "default": null,
         "writeOnly": true
       },
+      "client_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Client Id"
+      },
       "client_key": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "writeOnly": true
+      },
+      "client_secret": {
         "anyOf": [
           {
             "$ref": "#/$defs/SecretRef"
@@ -767,11 +801,16 @@
         "type": "boolean"
       }
     },
-    "required": [
-      "access_token"
-    ],
     "title": "GitLabComConfig",
     "type": "object"
+  },
+  "enrollment": {
+    "oauth": {
+      "scopes": [
+        "api"
+      ],
+      "supported": true
+    }
   },
   "flows": [
     "F-022",
@@ -2286,6 +2325,73 @@
           "data"
         ],
         "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Repository and optional branch, tag, or commit selected by an AILA caller.",
+        "properties": {
+          "ref": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ref"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository"
+          }
+        },
+        "title": "SourceArchiveRequest",
+        "type": "object"
+      },
+      "name": "source_archive",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "JSON-safe metadata for an archive; bytes are returned only by the dedicated REST route.",
+        "properties": {
+          "repository": {
+            "title": "Repository",
+            "type": "string"
+          },
+          "resolved_ref": {
+            "title": "Resolved Ref",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "resolved_ref",
+          "sha256"
+        ],
+        "title": "SourceArchiveMetadata",
         "type": "object"
       }
     }

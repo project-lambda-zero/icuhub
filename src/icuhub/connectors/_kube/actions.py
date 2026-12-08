@@ -210,6 +210,7 @@ def _make_plan(
     preconditions: dict[str, Any],
     request: dict[str, Any],
     changed: bool = True,
+    volatile_preconditions: tuple[str, ...] = (),
 ) -> ActionPlan:
     natural_key = {
         "cluster": connector.config.cluster_name,
@@ -228,6 +229,7 @@ def _make_plan(
         idempotency_key=connector.action_identity(action_name, natural_key),
         changed=changed,
         request=request,
+        volatile_preconditions=volatile_preconditions,
     )
 
 
@@ -818,6 +820,7 @@ async def instantiate_buildconfig(connector: KubeBase, args: InstantiateBuildCon
         diff={"last_version": {"from": last, "to": last + 1}},
         preconditions=preconditions,
         request=_request("POST", instantiate_path, body=body, content_type=None),
+        volatile_preconditions=("window_start",),
     )
 
 

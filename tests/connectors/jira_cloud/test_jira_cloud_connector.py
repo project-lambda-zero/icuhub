@@ -21,7 +21,8 @@ import base64
 import hashlib
 import hmac
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -36,10 +37,12 @@ from icuhub.connectors._jira.models import (
     SearchInput,
 )
 from icuhub.connectors.jira_cloud.connector import JiraCloud
-from icuhub.kit.auth import BasicAuth, BearerToken, OAuth2RefreshToken
+from icuhub.kit.auth import BasicAuth, BearerToken, OAuth2RefreshToken, RefreshCoordinator, RefreshTokenLease
+from icuhub.kit.connector import build_context
 from icuhub.kit.errors import ConfigError, ConnectorError, PermissionDenied, VendorContractError, WebhookRejected
+from icuhub.kit.oauth import OAuthTokens
 from icuhub.kit.testing import RouteTransport, collect_stream, make_connector, map_all
-from icuhub.kit.types import SourceRecord, WebhookDelivery
+from icuhub.kit.types import SecretRef, SourceRecord, WebhookDelivery
 from icuhub_schemas.ocsf import ApiActivity
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "jira_cloud"
@@ -60,6 +63,37 @@ JWT_SECRET = b"synthetic-client-secret"
 NOW = datetime(2026, 11, 9, 12, 0, 0, tzinfo=UTC)
 CONNECTION_ID = "test-connection"
 ATTACHMENT_CONTENT = "Synthetic evidence\n"
+
+
+class _EnrolledGrantSecrets:
+    """Fixture credential resolver plus an enrolled grant lease, not a config refresh-token field."""
+
+    def __init__(self, secrets: dict[str, bytes]) -> None:
+        self.secrets = dict(secrets)
+        self.persisted: OAuthTokens | None = None
+
+    async def resolve(self, ref: SecretRef) -> bytes:
+        return self.secrets[ref.ref]
+
+    async def rotate(self, ref: SecretRef, secret: bytes) -> None:
+        self.secrets[ref.ref] = secret
+
+    def oauth_refresh_coordinator(self) -> RefreshCoordinator:
+        @asynccontextmanager
+        async def coordinate() -> AsyncIterator[RefreshTokenLease]:
+            async def persist(tokens: OAuthTokens) -> None:
+                self.persisted = tokens
+                self.secrets[REFRESH_REF] = tokens.refresh_token.encode("utf-8")
+
+            yield RefreshTokenLease(
+                refresh_token=self.secrets[REFRESH_REF].decode("utf-8"),
+                access_token=None,
+                access_expires_at=None,
+                callback_url="https://hub.example.test/v1/oauth/vendor/jira_cloud/callback",
+                persist=persist,
+            )
+
+        return coordinate
 
 
 def _load(name: str) -> Any:
@@ -203,14 +237,23 @@ def test_bearer_auth_uses_access_token() -> None:
 
 
 def test_oauth2_3lo_builds_kit_refresh_token_against_atlassian() -> None:
-    connector = _connector(
-        {},
-        base_url=OAUTH_BASE,
-        auth_method="oauth2_3lo",
-        cloud_id="cloud-1",
-        client_id="synthetic-client",
-        client_secret={"ref": CLIENT_SECRET_REF},
-        refresh_token={"ref": REFRESH_REF},
+    config = JiraCloud.config_model.model_validate(
+        {
+            "base_url": OAUTH_BASE,
+            "auth_method": "oauth2_3lo",
+            "cloud_id": "cloud-1",
+            "client_id": "synthetic-client",
+            "client_secret": {"ref": CLIENT_SECRET_REF},
+        }
+    )
+    connector = JiraCloud(
+        config,
+        build_context(
+            secrets=_EnrolledGrantSecrets(SECRETS),
+            clock=lambda: NOW,
+            connection_id=CONNECTION_ID,
+            tenant_id="test-tenant",
+        ),
     )
 
     auth = asyncio.run(connector.build_auth())
@@ -218,6 +261,7 @@ def test_oauth2_3lo_builds_kit_refresh_token_against_atlassian() -> None:
     assert isinstance(auth, OAuth2RefreshToken)
     assert auth.token_url == "https://auth.atlassian.com/oauth/token"
     assert auth.client_id == "synthetic-client"
+    assert auth.coordinator is not None
 
 
 def test_health_is_healthy_when_identity_probe_succeeds() -> None:
