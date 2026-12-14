@@ -6,7 +6,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -21,14 +21,19 @@ __all__ = [
     "ConsumerClientRow",
     "ConsumerConnectionMetadata",
     "ConsumerExchangeRow",
+    "ConsumerEnterpriseAuthorization",
     "ConsumerGrantMetadata",
     "approve_authorization",
     "authorization_by_code",
+    "authorization_by_id",
+    "authorization_for_browser",
     "authorization_for_user",
+    "bind_authorization",
     "client_by_id",
+    "cleanup_authorizations",
+    "consume_enterprise_authorization",
     "consume_token",
     "consumer_action_authorization",
-    "create_authorization",
     "deny_authorization",
     "disable_client",
     "exchange_code",
@@ -37,6 +42,8 @@ __all__ = [
     "register_client",
     "revoke_grant",
     "revoke_token",
+    "start_authorization",
+    "start_enterprise_authorization",
 ]
 
 
@@ -53,15 +60,19 @@ class ConsumerClientRow:
 @dataclass(frozen=True, slots=True)
 class ConsumerAuthorizationRow:
     id: uuid.UUID
-    tenant_id: uuid.UUID
-    user_id: uuid.UUID
+    tenant_id: uuid.UUID | None
+    user_id: uuid.UUID | None
     client_id: str
     redirect_uri: str
     scopes: tuple[str, ...]
+    state: str | None
     state_hash: str
     oidc_nonce: str
-    consent_token_hash: str
+    consent_token_hash: str | None
     code_challenge: str
+    authorization_mode: str
+    browser_session_hash: str | None
+    browser_session_expires_at: datetime | None
     selected_connection_ids: tuple[uuid.UUID, ...] | None
     code_hash: str | None
     created_at: datetime
@@ -70,6 +81,13 @@ class ConsumerAuthorizationRow:
     denied_at: datetime | None
     consumed_at: datetime | None
     code_expires_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumerEnterpriseAuthorization:
+    authorization_request_id: uuid.UUID
+    oidc_nonce: str
+    code_verifier: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,10 +185,14 @@ def _authorization(row: dict[str, Any]) -> ConsumerAuthorizationRow:
         client_id=row["client_id"],
         redirect_uri=row["redirect_uri"],
         scopes=tuple(row["scopes"] or ()),
+        state=row["state"],
         state_hash=row["state_hash"],
         oidc_nonce=row["oidc_nonce"],
         consent_token_hash=row["consent_token_hash"],
         code_challenge=row["code_challenge"],
+        authorization_mode=row["authorization_mode"],
+        browser_session_hash=row["browser_session_hash"],
+        browser_session_expires_at=row["browser_session_expires_at"],
         selected_connection_ids=None if selected is None else tuple(uuid.UUID(str(value)) for value in selected),
         code_hash=row["code_hash"],
         created_at=row["created_at"],
@@ -275,15 +297,15 @@ async def disable_client(
         return bool(result.scalar_one())
 
 
-async def create_authorization(
-    user_id: uuid.UUID,
+async def start_authorization(
     client_id: str,
     redirect_uri: str,
     scopes: tuple[str, ...],
+    state: str,
     state_hash: str,
     oidc_nonce: str,
-    consent_token_hash: str,
     code_challenge: str,
+    authorization_mode: str,
     expires_at: datetime,
     *,
     engine: AsyncEngine | None = None,
@@ -291,23 +313,131 @@ async def create_authorization(
     async with _session(None, engine) as current:
         result = await current.execute(
             text(
-                "SELECT icuhub_consumer_authorization_create("
-                ":user_id, :client_id, :redirect_uri, :scopes, :state_hash, :nonce, "
-                ":consent_hash, :challenge, :expires_at)"
+                "SELECT icuhub_consumer_authorization_start("
+                ":client_id, :redirect_uri, :scopes, :state, :state_hash, :nonce, "
+                ":challenge, :mode, :expires_at)"
             ),
             {
-                "user_id": user_id,
                 "client_id": client_id,
                 "redirect_uri": redirect_uri,
                 "scopes": list(scopes),
+                "state": state,
                 "state_hash": state_hash,
                 "nonce": oidc_nonce,
-                "consent_hash": consent_token_hash,
                 "challenge": code_challenge,
+                "mode": authorization_mode,
                 "expires_at": expires_at,
             },
         )
         return result.scalar_one_or_none()
+
+
+async def bind_authorization(
+    request_id: uuid.UUID,
+    user_id: uuid.UUID,
+    consent_token_hash: str,
+    browser_session_hash: str | None,
+    now: datetime,
+    *,
+    engine: AsyncEngine | None = None,
+) -> ConsumerAuthorizationRow | None:
+    async with _session(None, engine) as current:
+        rows = await _rows(
+            current,
+            "SELECT * FROM icuhub_consumer_authorization_bind("
+            ":request_id, :user_id, :consent_hash, :browser_hash, :now)",
+            {
+                "request_id": request_id,
+                "user_id": user_id,
+                "consent_hash": consent_token_hash,
+                "browser_hash": browser_session_hash,
+                "now": now,
+            },
+        )
+    return _authorization(rows[0]) if rows else None
+
+
+async def authorization_by_id(
+    request_id: uuid.UUID, *, engine: AsyncEngine | None = None
+) -> ConsumerAuthorizationRow | None:
+    async with _session(None, engine) as current:
+        rows = await _rows(
+            current,
+            "SELECT * FROM icuhub_consumer_authorization_by_id(:request_id)",
+            {"request_id": request_id},
+        )
+    return _authorization(rows[0]) if rows else None
+
+
+async def authorization_for_browser(
+    request_id: uuid.UUID,
+    browser_session_hash: str,
+    now: datetime,
+    *,
+    engine: AsyncEngine | None = None,
+) -> ConsumerAuthorizationRow | None:
+    async with _session(None, engine) as current:
+        rows = await _rows(
+            current,
+            "SELECT * FROM icuhub_consumer_authorization_for_browser(:request_id, :browser_hash, :now)",
+            {"request_id": request_id, "browser_hash": browser_session_hash, "now": now},
+        )
+    return _authorization(rows[0]) if rows else None
+
+
+async def cleanup_authorizations(
+    now: datetime | None = None, *, engine: AsyncEngine | None = None
+) -> int:
+    async with _session(None, engine) as current:
+        result = await current.execute(
+            text("SELECT icuhub_consumer_authorization_cleanup(:now)"),
+            {"now": now or datetime.now(UTC)},
+        )
+        return int(result.scalar_one())
+
+
+async def start_enterprise_authorization(
+    request_id: uuid.UUID,
+    state_hash: str,
+    oidc_nonce: str,
+    code_verifier: str,
+    expires_at: datetime,
+    *,
+    engine: AsyncEngine | None = None,
+) -> uuid.UUID | None:
+    async with _session(None, engine) as current:
+        result = await current.execute(
+            text(
+                "SELECT icuhub_consumer_enterprise_start("
+                ":request_id, :state_hash, :nonce, :verifier, :expires_at)"
+            ),
+            {
+                "request_id": request_id,
+                "state_hash": state_hash,
+                "nonce": oidc_nonce,
+                "verifier": code_verifier,
+                "expires_at": expires_at,
+            },
+        )
+        return result.scalar_one_or_none()
+
+
+async def consume_enterprise_authorization(
+    state_hash: str, now: datetime, *, engine: AsyncEngine | None = None
+) -> ConsumerEnterpriseAuthorization | None:
+    async with _session(None, engine) as current:
+        rows = await _rows(
+            current,
+            "SELECT * FROM icuhub_consumer_enterprise_consume(:state_hash, :now)",
+            {"state_hash": state_hash, "now": now},
+        )
+    if not rows:
+        return None
+    return ConsumerEnterpriseAuthorization(
+        authorization_request_id=rows[0]["authorization_request_id"],
+        oidc_nonce=rows[0]["oidc_nonce"],
+        code_verifier=rows[0]["code_verifier"],
+    )
 
 
 async def authorization_for_user(

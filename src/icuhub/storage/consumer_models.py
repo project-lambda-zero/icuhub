@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, func, text
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,6 +22,7 @@ __all__ = [
     "ConsumerAccessToken",
     "ConsumerAuthorizationRequest",
     "ConsumerClient",
+    "ConsumerEnterpriseRequest",
     "ConsumerGrant",
     "ConsumerGrantConnection",
 ]
@@ -72,15 +73,19 @@ class ConsumerAuthorizationRequest(Base):
     )
 
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = _tenant()
-    user_id: Mapped[uuid.UUID] = _user()
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tenant.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("end_user.id", ondelete="CASCADE"), index=True)
     client_id: Mapped[str] = _client()
     redirect_uri: Mapped[str] = mapped_column(Text)
     scopes: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    state: Mapped[str | None] = mapped_column(Text)
     state_hash: Mapped[str] = mapped_column(String(64))
     oidc_nonce: Mapped[str] = mapped_column(Text)
-    consent_token_hash: Mapped[str] = mapped_column(String(64))
+    consent_token_hash: Mapped[str | None] = mapped_column(String(64))
     code_challenge: Mapped[str] = mapped_column(String(43))
+    authorization_mode: Mapped[str] = mapped_column(String(16), server_default=text("'full'"))
+    browser_session_hash: Mapped[str | None] = mapped_column(String(64))
+    browser_session_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     selected_connection_ids: Mapped[list[Any] | None] = mapped_column(JSONB)
     code_hash: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created()
@@ -89,6 +94,23 @@ class ConsumerAuthorizationRequest(Base):
     denied_at: Mapped[datetime | None]
     consumed_at: Mapped[datetime | None]
     code_expires_at: Mapped[datetime | None]
+
+
+class ConsumerEnterpriseRequest(Base):
+    """Short-lived OIDC state; the verifier is deleted atomically on callback consumption."""
+
+    __tablename__ = "consumer_enterprise_request"
+    __table_args__ = (UniqueConstraint("authorization_request_id"), UniqueConstraint("state_hash"))
+
+    id: Mapped[uuid.UUID] = _pk()
+    authorization_request_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("consumer_authorization_request.id", ondelete="CASCADE")
+    )
+    state_hash: Mapped[str] = mapped_column(String(64))
+    oidc_nonce: Mapped[str] = mapped_column(Text)
+    code_verifier: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime]
 
 
 class ConsumerGrant(Base):

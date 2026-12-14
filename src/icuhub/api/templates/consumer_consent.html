@@ -18,7 +18,7 @@
   <p class="meta">Signed-in user: $user_name</p>
   <p>$client_name is requesting an offline grant with these scopes:</p>
   <ul>$scope_items</ul>
-  <p>Select the personal connections this grant may use. Connections created later are not included.</p>
+  <p>$selection_help</p>
   <form method="post" action="/oauth/authorize">
     $hidden_fields
     <fieldset>

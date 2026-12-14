@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import re
 import secrets
@@ -11,36 +12,46 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlencode, urlsplit
 
 import pytest
-from authlib.jose import jwt
+from authlib.jose import JsonWebKey, jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import Depends, FastAPI
 from sqlalchemy import text
 
-from icuhub.api.auth import current_caller
-from icuhub.api.consumer import register_consumer_routes
+import icuhub.api.consumer as consumer_api
+import icuhub.core.consumer_oauth as consumer_core
+from icuhub.api.browser import get_local_auth_service
+from icuhub.api.browser_oidc import EnterpriseOidcBrowserService
+from icuhub.api.consumer import _optional_direct_caller, register_consumer_routes
 from icuhub.api.consumer_auth import current_consumer_api, get_consumer_oauth_service
 from icuhub.api.problems import install_problem_handlers
 from icuhub.api.rest.users import router as users_router
 from icuhub.core.auth_types import Caller
-from icuhub.core.consumer_oauth import ConsumerIdentity, ConsumerOAuthService
-from icuhub.core.consumer_tokens import ConsumerOAuthConfig, ConsumerTokenValidationError, pkce_challenge
-from icuhub.settings import get_settings
+from icuhub.core.consumer_oauth import ConsumerAuthorizationParameters, ConsumerIdentity, ConsumerOAuthService
+from icuhub.core.consumer_tokens import ConsumerOAuthConfig, ConsumerTokenValidationError, digest_secret, pkce_challenge
+from icuhub.core.local_auth import (
+    LocalAuthenticationError,
+    LocalBrowserSession,
+    LocalCsrfError,
+    LocalPrincipal,
+)
+from icuhub.settings import Settings, get_settings
+from icuhub.storage.consumer import cleanup_authorizations, start_enterprise_authorization
 from icuhub.storage.db import create_engine, session_scope
 from icuhub.storage.models import Connection
-from icuhub.storage.system import bootstrap_end_user
+from icuhub.storage.system import bootstrap_end_user, end_user_by_identity
 
 CLIENT_ID = "aila-test"
 CLIENT_SECRET = "aila-secret-" + secrets.token_urlsafe(32)
 OTHER_CLIENT_SECRET = "other-secret-" + secrets.token_urlsafe(32)
 REDIRECT_URI = "https://aila.example.test/oauth/callback"
-SCOPES = ("actions:execute", "connections:read")
+SCOPES = ("actions:execute", "connections:manage", "connections:read", "offline_access", "operations:execute")
 ISSUER = "https://idp.example.test"
 HUB_ISSUER = "https://hub.example.test"
 
@@ -79,6 +90,8 @@ def _form(values: dict[str, Any]) -> bytes:
 
 def _post_form(call: Any, path: str, values: dict[str, Any], *, auth: str | None = None):
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    if path == "/oauth/authorize":
+        headers["Origin"] = HUB_ISSUER
     if auth is not None:
         headers["Authorization"] = auth
     return call("POST", path, headers, _form(values))
@@ -194,7 +207,9 @@ def consumer(
         )
     )
     monkeypatch.setenv("ICUHUB_DATABASE_URL", app_database_url)
+    monkeypatch.setenv("ICUHUB_PUBLIC_BASE_URL", HUB_ISSUER)
     get_settings.cache_clear()
+    get_local_auth_service.cache_clear()
     caller = Caller(
         id=str(user.id),
         tenant_id=user.tenant_id,
@@ -210,7 +225,7 @@ def consumer(
     install_problem_handlers(app)
     register_consumer_routes(app)
     app.include_router(users_router)
-    app.dependency_overrides[current_caller] = lambda: active["caller"]
+    app.dependency_overrides[_optional_direct_caller] = lambda: active["caller"]
     app.dependency_overrides[get_consumer_oauth_service] = lambda: service
 
     @app.get("/v1/consumer/protected")
@@ -229,6 +244,7 @@ def consumer(
         owner_database_url=owner_database_url,
     )
     get_settings.cache_clear()
+    get_local_auth_service.cache_clear()
 
 
 def _authorization_query(**overrides: str) -> dict[str, str]:
@@ -264,8 +280,16 @@ def _begin(ctx: ConsumerFixture, **overrides: str) -> tuple[dict[str, str], str]
     return query, html
 
 
+def _consent_values(query: dict[str, str]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in query.items()
+        if key in {"request_id", "consent_token"}
+    }
+
+
 def _approve(ctx: ConsumerFixture, query: dict[str, str], *connection_ids: uuid.UUID) -> str:
-    submitted: dict[str, Any] = {key: value for key, value in query.items() if key != "code_verifier"}
+    submitted = _consent_values(query)
     submitted["consent"] = "approve"
     submitted["connection_id"] = [str(value) for value in (connection_ids or (ctx.connection_ids[0],))]
     status, _, body = _post_form(ctx.call, "/oauth/authorize", submitted)
@@ -374,7 +398,7 @@ def test_consent_exchange_metadata_and_explicit_connections(consumer: ConsumerFi
 
 def test_consent_denial_returns_access_denied_without_grant(consumer: ConsumerFixture) -> None:
     query, _ = _begin(consumer)
-    submitted = {key: value for key, value in query.items() if key != "code_verifier"}
+    submitted = _consent_values(query)
     submitted["consent"] = "deny"
     status, headers, body = _post_form(consumer.call, "/oauth/authorize", submitted)
     assert status == 302, body
@@ -385,7 +409,7 @@ def test_consent_denial_returns_access_denied_without_grant(consumer: ConsumerFi
 
 def test_consent_continuation_is_post_only_and_get_does_not_consume(consumer: ConsumerFixture) -> None:
     query, _ = _begin(consumer)
-    submitted = {key: value for key, value in query.items() if key != "code_verifier"}
+    submitted = _consent_values(query)
     submitted["consent"] = "deny"
     status, headers, body = consumer.call("GET", "/oauth/authorize?" + urlencode(submitted))
     assert status == 400
@@ -401,7 +425,7 @@ def test_unicode_nonce_supports_consent_approval_and_denial(
     consumer: ConsumerFixture, decision: str
 ) -> None:
     query, _ = _begin(consumer, nonce="nonce-é-秘密-🔐-1234567890")
-    submitted: dict[str, Any] = {key: value for key, value in query.items() if key != "code_verifier"}
+    submitted: dict[str, Any] = _consent_values(query)
     submitted["consent"] = decision
     if decision == "approve":
         submitted["connection_id"] = str(consumer.connection_ids[0])
@@ -415,11 +439,11 @@ def test_unicode_nonce_supports_consent_approval_and_denial(
         assert redirected["error"] == ["access_denied"]
 
 
-def test_state_nonce_and_consent_approval_are_bound(consumer: ConsumerFixture) -> None:
-    for field in ("state", "nonce", "consent_token"):
+def test_consent_request_and_capability_are_bound(consumer: ConsumerFixture) -> None:
+    for field in ("request_id", "consent_token"):
         query, _ = _begin(consumer)
         query[field] = "tampered-value-that-is-long-enough"
-        submitted = {key: value for key, value in query.items() if key != "code_verifier"}
+        submitted = _consent_values(query)
         submitted["consent"] = "approve"
         submitted["connection_id"] = str(consumer.connection_ids[0])
         status, _, body = _post_form(consumer.call, "/oauth/authorize", submitted)
@@ -435,7 +459,7 @@ def test_state_nonce_and_consent_approval_are_bound(consumer: ConsumerFixture) -
         oidc_issuer=ISSUER,
         oidc_subject="other-user",
     )
-    submitted = {key: value for key, value in query.items() if key != "code_verifier"}
+    submitted = _consent_values(query)
     submitted["consent"] = "approve"
     submitted["connection_id"] = str(consumer.connection_ids[0])
     status, _, body = _post_form(consumer.call, "/oauth/authorize", submitted)
@@ -811,7 +835,7 @@ def test_no_reusable_protocol_secrets_are_persisted(consumer: ConsumerFixture) -
     status, _, body = _exchange(consumer, code, query["code_verifier"])
     assert status == 200
     token = _json(body)["access_token"]
-    forbidden = (CLIENT_SECRET, query["code_verifier"], query["state"], query["consent_token"], code, token)
+    forbidden = (CLIENT_SECRET, query["code_verifier"], query["consent_token"], code, token)
     for table in (
         "consumer_client",
         "consumer_authorization_request",
@@ -827,3 +851,448 @@ def test_no_reusable_protocol_secrets_are_persisted(consumer: ConsumerFixture) -
     token_rows = _owner_rows(consumer.owner_database_url, "SELECT jti_hash FROM consumer_access_token")
     assert len(token_rows) == 1
     assert re.fullmatch(r"[0-9a-f]{64}", token_rows[0]["jti_hash"])
+
+
+def test_bootstrap_permits_zero_connections_without_execution_scope(consumer: ConsumerFixture) -> None:
+    query, html = _begin(
+        consumer,
+        scope="offline_access connections:read connections:manage",
+        authorization_mode="bootstrap",
+    )
+    assert "Bootstrap permits an empty selection" in html
+    submitted = _consent_values(query)
+    submitted["consent"] = "approve"
+    status, headers, body = _post_form(consumer.call, "/oauth/authorize", submitted)
+    assert status == 302, body
+    location = headers["location"]
+    assert parse_qs(urlsplit(location).query)["state"] == [query["state"]]
+    status, _, body = _exchange(consumer, _code(location), query["code_verifier"])
+    assert status == 200, body
+    payload = _json(body)
+    assert payload["connection_ids"] == []
+    assert set(payload["scope"].split()) == {"offline_access", "connections:read", "connections:manage"}
+    rows = _owner_rows(
+        consumer.owner_database_url,
+        "SELECT authorization_mode, selected_connection_ids FROM consumer_authorization_request WHERE id = :id",
+        {"id": query["request_id"]},
+    )
+    assert rows[0]["authorization_mode"] == "bootstrap"
+    assert rows[0]["selected_connection_ids"] == []
+    for scope in ("operations:execute", "actions:execute"):
+        status, _, body = _post_form(
+            consumer.call,
+            "/v1/consumer/token",
+            {"grant_id": payload["grant_id"], "audience": "icuhub-api", "scope": scope},
+            auth=_basic(),
+        )
+        assert status == 400
+        assert _json(body)["error"] == "invalid_scope"
+
+
+def test_full_mode_and_database_reject_empty_connection_selection(consumer: ConsumerFixture) -> None:
+    query, _ = _begin(consumer, scope="offline_access connections:read connections:manage")
+    submitted = _consent_values(query)
+    submitted["consent"] = "approve"
+    status, _, body = _post_form(consumer.call, "/oauth/authorize", submitted)
+    assert status == 400
+    assert _json(body)["error"] == "invalid_request"
+
+    query, _ = _begin(consumer)
+    rows = _owner_rows(
+        consumer.owner_database_url,
+        "SELECT icuhub_consumer_authorization_approve("
+        ":request_id, :user_id, :consent_hash, :state_hash, :code_hash, '{}'::uuid[], now(), now() + interval '1 minute')",
+        {
+            "request_id": query["request_id"],
+            "user_id": consumer.user_id,
+            "consent_hash": digest_secret(query["consent_token"]),
+            "state_hash": digest_secret(query["state"]),
+            "code_hash": digest_secret(secrets.token_urlsafe(32)),
+        },
+    )
+    assert rows == []
+
+
+def test_bootstrap_requires_named_mode_and_exact_scope_set(consumer: ConsumerFixture) -> None:
+    for overrides in (
+        {"authorization_mode": "bootstrap"},
+        {"authorization_mode": "other"},
+        {
+            "authorization_mode": "bootstrap",
+            "scope": "offline_access connections:read connections:manage actions:execute",
+        },
+        {"authorization_mode": "bootstrap", "scope": "connections:read connections:manage"},
+    ):
+        query = _authorization_query(**overrides)
+        query.pop("code_verifier")
+        status, _, body = consumer.call("GET", "/oauth/authorize?" + urlencode(query))
+        assert status == 400
+        assert _json(body)["error"] in {"invalid_request", "invalid_scope"}
+
+
+def test_request_is_persisted_before_authentication(consumer: ConsumerFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    original_caller = consumer.caller
+    consumer.active["caller"] = None  # type: ignore[assignment]
+    monkeypatch.setattr(
+        consumer_api,
+        "get_settings",
+        lambda: get_settings().model_copy(update={"local_auth_enabled": True}),
+    )
+    query = _authorization_query()
+    query.pop("code_verifier")
+    status, headers, body = consumer.call("GET", "/oauth/authorize?" + urlencode(query))
+    assert status == 302, body
+    location = headers["location"]
+    assert location.startswith("/auth/login?request_id=")
+    for name in ("state", "nonce", "code_challenge", "redirect_uri", "scope"):
+        assert name not in parse_qs(urlsplit(location).query)
+    request_id = parse_qs(urlsplit(location).query)["request_id"][0]
+    rows = _owner_rows(
+        consumer.owner_database_url,
+        "SELECT tenant_id, user_id, client_id, redirect_uri, scopes, state, oidc_nonce, code_challenge, "
+        "authorization_mode, consent_token_hash FROM consumer_authorization_request WHERE id = :id",
+        {"id": request_id},
+    )
+    assert rows[0]["tenant_id"] is None and rows[0]["user_id"] is None
+    assert rows[0]["consent_token_hash"] is None
+    assert rows[0]["state"] == query["state"]
+    assert rows[0]["oidc_nonce"] == query["nonce"]
+    assert rows[0]["code_challenge"] == query["code_challenge"]
+    assert rows[0]["authorization_mode"] == "full"
+
+    consumer.active["caller"] = original_caller
+    status, _, body = consumer.call("GET", f"/oauth/authorize?request_id={request_id}")
+    assert status == 200, body
+    assert b'name="request_id"' in body
+    assert query["state"].encode() not in body
+    assert query["nonce"].encode() not in body
+    assert query["code_challenge"].encode() not in body
+
+
+def test_consumer_and_service_callers_cannot_consent(consumer: ConsumerFixture) -> None:
+    original = consumer.caller
+    for caller in (
+        Caller(id="service", tenant_id=consumer.tenant_id, kind="service_account"),
+        Caller(
+            id="delegated",
+            tenant_id=consumer.tenant_id,
+            user_id=consumer.user_id,
+            kind="consumer",
+            client_id=CLIENT_ID,
+            grant_id=uuid.uuid4(),
+        ),
+    ):
+        consumer.active["caller"] = caller
+        query = _authorization_query()
+        query.pop("code_verifier")
+        status, _, body = consumer.call("GET", "/oauth/authorize?" + urlencode(query))
+        assert status == 403
+        assert _json(body)["error"] == "access_denied"
+    consumer.active["caller"] = original
+
+
+def test_local_browser_session_can_consent_without_bearer_authority(consumer: ConsumerFixture) -> None:
+    csrf = secrets.token_urlsafe(32)
+    now = datetime.now(UTC)
+    principal = LocalPrincipal(
+        account_id=uuid.uuid4(),
+        user_id=consumer.user_id,
+        tenant_id=consumer.tenant_id,
+        email="local@example.test",
+        display_name="Local Person",
+        roles=frozenset(),
+        groups=frozenset(),
+    )
+    session = LocalBrowserSession(
+        session_id=uuid.uuid4(),
+        principal=principal,
+        csrf_hash=hashlib.sha256(f"icuhub-local-browser-csrf\0{csrf}".encode()).hexdigest(),
+        created_at=now,
+        last_seen_at=now,
+        expires_at=now + timedelta(hours=1),
+        idle_expires_at=now + timedelta(hours=1),
+    )
+
+    class LocalAdapter:
+        async def authenticate_browser_session(
+            self, token: str, *, csrf_token: str | None = None, require_csrf: bool = False
+        ) -> LocalBrowserSession:
+            if token != "local-session" or (require_csrf and not session.csrf_matches(csrf_token or "")):
+                raise LocalAuthenticationError("invalid session")
+            return session
+
+        def require_exact_origin(self, origin: str | None) -> None:
+            if origin != HUB_ISSUER:
+                raise LocalCsrfError("invalid origin")
+
+    consumer.active["caller"] = None  # type: ignore[assignment]
+    consumer.app.dependency_overrides[get_local_auth_service] = lambda: LocalAdapter()
+    cookie = f"__Host-icuhub_session=local-session; __Host-icuhub_csrf={csrf}"
+    query = _authorization_query()
+    verifier = query.pop("code_verifier")
+    status, _, body = consumer.call("GET", "/oauth/authorize?" + urlencode(query), {"Cookie": cookie})
+    assert status == 200, body
+    assert b"Local Person" in body
+    request_id = re.search(rb'name="request_id" value="([^"]+)"', body)
+    consent_token = re.search(rb'name="consent_token" value="([^"]+)"', body)
+    assert request_id and consent_token
+    submitted = {
+        "request_id": request_id.group(1).decode(),
+        "consent_token": consent_token.group(1).decode(),
+        "csrf_token": csrf,
+        "consent": "approve",
+        "connection_id": str(consumer.connection_ids[0]),
+    }
+    status, headers, body = consumer.call(
+        "POST",
+        "/oauth/authorize",
+        {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Origin": HUB_ISSUER,
+            "Cookie": cookie,
+        },
+        _form(submitted),
+    )
+    assert status == 302, body
+    location = headers["location"]
+    status, _, body = _exchange(consumer, _code(location), verifier)
+    assert status == 200, body
+    assert _json(body)["sub"] == str(consumer.user_id)
+
+
+def test_unauthenticated_authorization_starts_are_bounded_by_shared_db_throttle(
+    consumer: ConsumerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = consumer.caller
+    consumer.active["caller"] = None  # type: ignore[assignment]
+    configured = get_settings().model_copy(
+        update={
+            "local_auth_enabled": True,
+            "consumer_oauth_start_throttle_limit": 3,
+            "consumer_oauth_start_throttle_window_seconds": 300,
+            "consumer_oauth_start_throttle_block_seconds": 300,
+        }
+    )
+    monkeypatch.setattr(consumer_api, "get_settings", lambda: configured)
+    monkeypatch.setattr(consumer_core, "get_settings", lambda: configured)
+    for _ in range(3):
+        query = _authorization_query()
+        query.pop("code_verifier")
+        status, _, body = consumer.call("GET", "/oauth/authorize?" + urlencode(query))
+        assert status == 302, body
+    query = _authorization_query()
+    query.pop("code_verifier")
+    status, headers, body = consumer.call("GET", "/oauth/authorize?" + urlencode(query))
+    assert status == 429, body
+    assert _json(body)["error"] == "temporarily_unavailable"
+    assert int(headers["retry-after"]) >= 1
+    rows = _owner_rows(consumer.owner_database_url, "SELECT id FROM consumer_authorization_request")
+    assert len(rows) == 3
+    throttle_rows = _owner_rows(consumer.owner_database_url, "SELECT key_hash, attempt_count FROM local_auth_throttle")
+    assert len(throttle_rows) == 2
+    assert all(row["attempt_count"] == 3 for row in throttle_rows)
+    consumer.active["caller"] = original
+
+
+def test_cleanup_reclaims_terminal_rows_without_expiring_live_codes(consumer: ConsumerFixture) -> None:
+    live_query, _ = _begin(consumer)
+    live_location = _approve(consumer, live_query)
+    live_code = _code(live_location)
+
+    expired_query, _ = _begin(consumer)
+    expired_location = _approve(consumer, expired_query)
+    assert _code(expired_location)
+
+    pending_query, _ = _begin(consumer)
+
+    denied_query, _ = _begin(consumer)
+    denied = _consent_values(denied_query)
+    denied["consent"] = "deny"
+    assert _post_form(consumer.call, "/oauth/authorize", denied)[0] == 302
+
+    consumed_query, _ = _begin(consumer)
+    consumed_location = _approve(consumer, consumed_query)
+    consumed_code = _code(consumed_location)
+    status, _, body = _exchange(consumer, consumed_code, consumed_query["code_verifier"])
+    assert status == 200
+    consumed_grant = _json(body)["grant_id"]
+
+    enterprise_query = _authorization_query()
+    parameters = ConsumerAuthorizationParameters.of(
+        client_id=enterprise_query["client_id"],
+        redirect_uri=enterprise_query["redirect_uri"],
+        scope=enterprise_query["scope"],
+        state=enterprise_query["state"],
+        nonce=enterprise_query["nonce"],
+        code_challenge=enterprise_query["code_challenge"],
+    )
+    enterprise_parent = asyncio.run(consumer.service.start_authorization(parameters)).request_id
+    enterprise_id = asyncio.run(
+        start_enterprise_authorization(
+            enterprise_parent,
+            digest_secret("enterprise-state-that-is-long-enough"),
+            "enterprise-nonce-that-is-long-enough",
+            "v" * 43,
+            datetime.now(UTC) + timedelta(minutes=5),
+        )
+    )
+    assert enterprise_id is not None
+
+    _owner_execute(
+        consumer.owner_database_url,
+        "UPDATE consumer_authorization_request SET expires_at = now() - interval '1 second' WHERE id = :id",
+        {"id": pending_query["request_id"]},
+    )
+    _owner_execute(
+        consumer.owner_database_url,
+        "UPDATE consumer_authorization_request SET expires_at = now() - interval '1 second' WHERE id = :id",
+        {"id": live_query["request_id"]},
+    )
+    _owner_execute(
+        consumer.owner_database_url,
+        "UPDATE consumer_authorization_request SET code_expires_at = now() - interval '1 second' WHERE id = :id",
+        {"id": expired_query["request_id"]},
+    )
+    _owner_execute(
+        consumer.owner_database_url,
+        "UPDATE consumer_enterprise_request SET expires_at = now() - interval '1 second' WHERE id = :id",
+        {"id": enterprise_id},
+    )
+
+    assert asyncio.run(cleanup_authorizations()) == 4
+    remaining = _owner_rows(consumer.owner_database_url, "SELECT id FROM consumer_authorization_request ORDER BY id")
+    remaining_ids = {str(row["id"]) for row in remaining}
+    assert remaining_ids == {live_query["request_id"], str(enterprise_parent)}
+    assert _owner_rows(consumer.owner_database_url, "SELECT id FROM consumer_enterprise_request") == []
+    assert _owner_rows(
+        consumer.owner_database_url, "SELECT id FROM consumer_grant WHERE id = :id", {"id": consumed_grant}
+    )
+    status, _, body = _exchange(consumer, live_code, live_query["code_verifier"])
+    assert status == 200, body
+
+
+def test_returning_enterprise_identity_can_bootstrap_then_fully_reauthorize(
+    consumer: ConsumerFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    consumer.active["caller"] = None  # type: ignore[assignment]
+    secret_file = tmp_path / "enterprise-secret"
+    secret_file.write_text("enterprise-browser-secret")
+    browser_settings = Settings().model_copy(
+        update={
+            "oidc_issuer": ISSUER,
+            "oidc_audience": "icuhub-api",
+            "oidc_jwks_url": "https://idp.example.test/jwks",
+            "oidc_browser_authorization_url": "https://idp.example.test/authorize",
+            "oidc_browser_token_url": "https://idp.example.test/token",
+            "oidc_browser_client_id": "enterprise-browser",
+            "oidc_browser_client_secret_file": secret_file,
+            "oidc_browser_redirect_uri": "https://hub.example.test/auth/oidc/callback",
+        }
+    )
+    enterprise = EnterpriseOidcBrowserService(browser_settings, consumer=consumer.service)
+    idp_key = JsonWebKey.generate_key("RSA", 2048, is_private=True)
+    current: dict[str, str] = {}
+
+    async def keys() -> dict[str, Any]:
+        return {"keys": [idp_key.as_dict(is_private=False)]}
+
+    async def exchange_id_token(**_: Any) -> str:
+        return current["id_token"]
+
+    monkeypatch.setattr(enterprise, "_jwks", keys)
+    monkeypatch.setattr(enterprise, "_exchange", exchange_id_token)
+    subject = "returning-enterprise-user"
+    assert asyncio.run(end_user_by_identity(ISSUER, subject)) is None
+
+    def authorize(scope: str, mode: str | None, selected: uuid.UUID | None = None) -> dict[str, Any]:
+        verifier = secrets.token_urlsafe(48)
+        arguments = {
+            "client_id": CLIENT_ID,
+            "redirect_uri": REDIRECT_URI,
+            "scope": scope,
+            "state": "state-" + secrets.token_urlsafe(24),
+            "nonce": "nonce-" + secrets.token_urlsafe(24),
+            "code_challenge": pkce_challenge(verifier),
+        }
+        if mode is not None:
+            arguments["authorization_mode"] = mode
+        started = asyncio.run(
+            consumer.service.start_authorization(ConsumerAuthorizationParameters.of(**arguments))
+        )
+        oidc_location = asyncio.run(enterprise.start(started.request_id))
+        oidc_query = parse_qs(urlsplit(oidc_location).query)
+        now = int(time.time())
+        encoded = jwt.encode(
+            {"alg": "RS256"},
+            {
+                "iss": ISSUER,
+                "aud": "enterprise-browser",
+                "sub": subject,
+                "name": "Returning Enterprise User",
+                "nonce": oidc_query["nonce"][0],
+                "iat": now,
+                "exp": now + 300,
+            },
+            idp_key,
+        )
+        current["id_token"] = encoded.decode() if isinstance(encoded, bytes) else encoded
+        request_id, browser_token, _ = asyncio.run(
+            enterprise.complete(state=oidc_query["state"][0], code="enterprise-code")
+        )
+        assert request_id == started.request_id
+        cookie = f"__Host-icuhub_enterprise={browser_token}"
+        status, _, body = consumer.call("GET", f"/oauth/authorize?request_id={request_id}", {"Cookie": cookie})
+        assert status == 200, body
+        request_match = re.search(rb'name="request_id" value="([^"]+)"', body)
+        consent_match = re.search(rb'name="consent_token" value="([^"]+)"', body)
+        assert request_match and consent_match
+        submitted: dict[str, Any] = {
+            "request_id": request_match.group(1).decode(),
+            "consent_token": consent_match.group(1).decode(),
+            "consent": "approve",
+        }
+        if selected is not None:
+            submitted["connection_id"] = str(selected)
+        status, headers, body = consumer.call(
+            "POST",
+            "/oauth/authorize",
+            {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Origin": HUB_ISSUER,
+                "Cookie": cookie,
+            },
+            _form(submitted),
+        )
+        assert status == 302, body
+        location = headers["location"]
+        assert parse_qs(urlsplit(location).query)["state"] == [arguments["state"]]
+        status, _, body = _exchange(consumer, _code(location), verifier)
+        assert status == 200, body
+        return _json(body)
+
+    bootstrap = authorize("offline_access connections:read connections:manage", "bootstrap")
+    assert bootstrap["connection_ids"] == []
+    row = asyncio.run(end_user_by_identity(ISSUER, subject))
+    assert row is not None
+
+    connection_id = uuid.uuid4()
+    _owner_execute(
+        consumer.owner_database_url,
+        """
+        INSERT INTO connection (
+            id, tenant_id, owner_user_id, kind, slug, display_name, config_json,
+            egress_class, allowed_operations, status
+        ) VALUES (
+            :id, :tenant_id, :user_id, 'gitlab', 'enterprise-full', 'Enterprise full', '{}'::jsonb,
+            'vendor_tenant', ARRAY['read_project'], 'active'
+        )
+        """,
+        {"id": connection_id, "tenant_id": row.tenant_id, "user_id": row.id},
+    )
+    full = authorize("connections:read actions:execute", None, connection_id)
+    assert full["sub"] == str(row.id)
+    assert full["tenant_id"] == str(row.tenant_id)
+    assert full["connection_ids"] == [str(connection_id)]
+    assert set(full["scope"].split()) == {"connections:read", "actions:execute"}
+    assert full["grant_id"] != bootstrap["grant_id"]
+

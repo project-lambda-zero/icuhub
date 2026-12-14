@@ -7,9 +7,10 @@ Mounts REST ``/v1``, webhook ingress ``/hooks/{endpoint_id}``, MCP ``/mcp``, and
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, MutableMapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import uvicorn
@@ -23,6 +24,8 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from icuhub.api.auth import MCP_CALLER_SCOPE_KEY, authenticate_mcp
+from icuhub.api.browser import close_local_auth_service, register_browser_routes
+from icuhub.api.browser_oidc import register_enterprise_browser_routes
 from icuhub.api.consumer import register_consumer_routes
 from icuhub.api.consumer_auth import provision_consumer_client
 from icuhub.api.hooks import router as hooks_router
@@ -31,6 +34,7 @@ from icuhub.api.problems import ProblemError, install_problem_handlers, problem_
 from icuhub.api.rest import router as rest_router
 from icuhub.api.vendor_oauth_logging import install_vendor_oauth_log_suppression
 from icuhub.settings import get_settings
+from icuhub.storage.consumer import cleanup_authorizations
 from icuhub.storage.db import admin_session
 
 __all__ = ["create_app", "main"]
@@ -62,15 +66,38 @@ class _McpEndpoint:
         await self._manager.handle_request(scope, receive, send)
 
 
+async def _consumer_cleanup_loop(interval_seconds: int) -> None:
+    while True:
+        try:
+            await cleanup_authorizations()
+        except (OSError, SQLAlchemyError) as exc:
+            _log.warning("consumer authorization cleanup failed: %s", type(exc).__name__)
+        await asyncio.sleep(interval_seconds)
+
+
 def create_app() -> FastAPI:
     manager = build_session_manager()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
-        if get_settings().consumer_oauth_enabled:
-            await provision_consumer_client()
-        async with manager.run():
-            yield
+        settings = get_settings()
+        cleanup_task: asyncio.Task[None] | None = None
+        try:
+            if settings.consumer_oauth_enabled:
+                await provision_consumer_client()
+                cleanup_task = asyncio.create_task(
+                    _consumer_cleanup_loop(settings.consumer_oauth_cleanup_interval_seconds),
+                    name="icuhub-consumer-authorization-cleanup",
+                )
+            async with manager.run():
+                yield
+        finally:
+            if cleanup_task is not None:
+                cleanup_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await cleanup_task
+            if settings.local_auth_enabled or settings.signup_enabled or settings.recovery_enabled:
+                await close_local_auth_service()
 
     app = FastAPI(
         title="icuhub",
@@ -118,6 +145,8 @@ def create_app() -> FastAPI:
     install_problem_handlers(app)
     app.include_router(rest_router)
     app.include_router(hooks_router)
+    register_browser_routes(app)
+    register_enterprise_browser_routes(app)
     register_consumer_routes(app)
     app.router.routes.append(Route("/mcp", endpoint=_McpEndpoint(manager), include_in_schema=False))
 

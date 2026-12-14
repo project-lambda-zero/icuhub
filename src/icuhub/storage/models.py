@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -53,6 +54,10 @@ __all__ = [
     "FileImport",
     "Finding",
     "Job",
+    "LocalAccount",
+    "LocalAuthThrottle",
+    "LocalAuthToken",
+    "LocalBrowserSession",
     "Notification",
     "OutboxEvent",
     "PolicyRule",
@@ -111,7 +116,7 @@ class EndUser(Base):
 
 
 class UserIdentity(Base):
-    """A verified OIDC issuer/subject pair bound to exactly one end user."""
+    """A verified local or external OIDC issuer/subject pair bound to exactly one end user."""
 
     __tablename__ = "user_identity"
     __table_args__ = (UniqueConstraint("oidc_issuer", "oidc_subject"),)
@@ -121,6 +126,89 @@ class UserIdentity(Base):
     oidc_issuer: Mapped[str] = mapped_column(Text)
     oidc_subject: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _created()
+
+
+class LocalAccount(Base):
+    """System-owned local credentials; pending accounts have no tenant or active end user."""
+
+    __tablename__ = "local_account"
+    __table_args__ = (
+        CheckConstraint("email = lower(btrim(email))", name="ck_local_account_email_normalized"),
+        CheckConstraint("password_hash LIKE '$argon2id$%'", name="ck_local_account_argon2id"),
+        CheckConstraint(
+            "(user_id IS NULL AND verified_at IS NULL) OR (user_id IS NOT NULL AND verified_at IS NOT NULL)",
+            name="ck_local_account_verification",
+        ),
+        Index("uq_local_account_user_id", "user_id", unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    email: Mapped[str] = mapped_column(String(320), unique=True)
+    display_name: Mapped[str] = mapped_column(String(200))
+    password_hash: Mapped[str] = mapped_column(Text)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("end_user.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = _created()
+    verified_at: Mapped[datetime | None]
+    password_changed_at: Mapped[datetime]
+    disabled_at: Mapped[datetime | None]
+
+
+class LocalAuthToken(Base):
+    """A hashed single-use email verification or password-recovery capability."""
+
+    __tablename__ = "local_auth_token"
+    __table_args__ = (
+        CheckConstraint("purpose IN ('verification', 'recovery')", name="ck_local_auth_token_purpose"),
+        Index(
+            "uq_local_auth_token_live",
+            "account_id",
+            "purpose",
+            unique=True,
+            postgresql_where=text("consumed_at IS NULL"),
+        ),
+        Index("ix_local_auth_token_expires_at", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("local_account.id", ondelete="CASCADE"), index=True)
+    purpose: Mapped[str] = mapped_column(String(16))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime]
+    consumed_at: Mapped[datetime | None]
+
+
+class LocalBrowserSession(Base):
+    """Opaque cookie and CSRF hashes for designated browser flows, never bearer API authority."""
+
+    __tablename__ = "local_browser_session"
+    __table_args__ = (
+        Index("ix_local_browser_session_user_id", "user_id"),
+        Index("ix_local_browser_session_expires_at", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("local_account.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("end_user.id", ondelete="CASCADE"))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    csrf_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created()
+    last_seen_at: Mapped[datetime]
+    expires_at: Mapped[datetime]
+    idle_expires_at: Mapped[datetime]
+    revoked_at: Mapped[datetime | None]
+
+
+class LocalAuthThrottle(Base):
+    """Shared keyed attempt counters; source addresses and emails are never persisted."""
+
+    __tablename__ = "local_auth_throttle"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_started_at: Mapped[datetime]
+    attempt_count: Mapped[int] = mapped_column(Integer)
+    blocked_until: Mapped[datetime | None]
+    updated_at: Mapped[datetime]
 
 
 class ServiceAccount(Base):

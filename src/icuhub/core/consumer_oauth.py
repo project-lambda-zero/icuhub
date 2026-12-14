@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hmac
+import math
 import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
@@ -27,14 +28,18 @@ from icuhub.core.consumer_tokens import (
     random_protocol_secret,
 )
 from icuhub.kit.errors import PermissionDenied
+from icuhub.settings import get_settings
 from icuhub.storage import consumer as store
 from icuhub.storage.consumer import ConsumerClientRow, ConsumerConnectionMetadata, ConsumerGrantMetadata
 from icuhub.storage.db import session_scope
-from icuhub.storage.models import Connection
+from icuhub.storage.local_auth import acquire_throttle
+from icuhub.storage.models import Connection, EndUser
 
 __all__ = [
+    "BOOTSTRAP_SCOPES",
     "ConsumerAuthorizationDecision",
     "ConsumerAuthorizationParameters",
+    "ConsumerAuthorizationStart",
     "ConsumerConsent",
     "ConsumerIdentity",
     "ConsumerOAuthError",
@@ -42,6 +47,7 @@ __all__ = [
     "ConsumerTokenResult",
 ]
 
+BOOTSTRAP_SCOPES = frozenset({"offline_access", "connections:read", "connections:manage"})
 _CLIENT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _PKCE_CHALLENGE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _DUMMY_SECRET_HASH = "0" * 64
@@ -90,6 +96,7 @@ class ConsumerAuthorizationParameters:
     state: str
     nonce: str
     code_challenge: str
+    authorization_mode: Literal["full", "bootstrap"] = "full"
 
     @classmethod
     def of(
@@ -101,6 +108,7 @@ class ConsumerAuthorizationParameters:
         state: str,
         nonce: str,
         code_challenge: str,
+        authorization_mode: str = "full",
     ) -> ConsumerAuthorizationParameters:
         if not _CLIENT_ID.fullmatch(client_id):
             raise _invalid_request("invalid consumer client")
@@ -109,10 +117,16 @@ class ConsumerAuthorizationParameters:
         _validate_state_or_nonce(nonce, "nonce")
         if not _PKCE_CHALLENGE.fullmatch(code_challenge):
             raise _invalid_request("S256 PKCE is required")
+        if authorization_mode not in {"full", "bootstrap"}:
+            raise _invalid_request("invalid authorization mode")
         try:
             scopes = parse_scopes(scope)
         except ValueError as exc:
             raise ConsumerOAuthError("invalid_scope", "invalid requested scope") from exc
+        if authorization_mode == "bootstrap" and not (set(scopes) == BOOTSTRAP_SCOPES and len(scopes) == 3):
+            raise ConsumerOAuthError(
+                "invalid_scope", "bootstrap requires exactly offline_access, connections:read, and connections:manage"
+            )
         return cls(
             client_id=client_id,
             redirect_uri=redirect_uri,
@@ -120,7 +134,15 @@ class ConsumerAuthorizationParameters:
             state=state,
             nonce=nonce,
             code_challenge=code_challenge,
+            authorization_mode=cast(Literal["full", "bootstrap"], authorization_mode),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumerAuthorizationStart:
+    request_id: uuid.UUID
+    client_display_name: str
+    expires_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +216,7 @@ def _validate_state_or_nonce(value: str, name: str) -> None:
 
 def _require_end_user(caller: Caller) -> tuple[uuid.UUID, uuid.UUID]:
     if caller.kind != "oidc" or caller.user_id is None or caller.tenant_id is None:
-        raise ConsumerOAuthError("access_denied", "mapped OIDC end-user authentication is required", status=403)
+        raise ConsumerOAuthError("access_denied", "mapped local or OIDC end-user authentication is required", status=403)
     return caller.user_id, caller.tenant_id
 
 
@@ -291,10 +313,14 @@ class ConsumerOAuthService:
             raise _invalid_client()
         return client
 
-    async def begin_authorization(
-        self, caller: Caller, parameters: ConsumerAuthorizationParameters
-    ) -> ConsumerConsent:
-        user_id, tenant_id = _require_end_user(caller)
+    async def start_authorization(
+        self,
+        parameters: ConsumerAuthorizationParameters,
+        *,
+        source_key: str = "unknown",
+        throttle: bool = False,
+    ) -> ConsumerAuthorizationStart:
+        """Validate and optionally throttle before persisting every protocol binding."""
         client = await store.client_by_id(parameters.client_id, engine=self._engine)
         if client is None or client.disabled_at is not None:
             raise _invalid_request("unknown or disabled consumer client")
@@ -302,6 +328,68 @@ class ConsumerOAuthService:
             raise _invalid_request("redirect URI does not exactly match a registered URI")
         if not set(parameters.scopes).issubset(client.allowed_scopes):
             raise ConsumerOAuthError("invalid_scope", "requested scope is not registered for this consumer")
+        now = datetime.now(UTC)
+        if throttle:
+            settings = get_settings()
+            if not 1 <= len(source_key) <= 256 or any(
+                ord(char) < 32 or ord(char) == 127 for char in source_key
+            ):
+                source_key = "unknown"
+            blocked_until = await acquire_throttle(
+                (
+                    f"consumer-authorize:client:{parameters.client_id}",
+                    f"consumer-authorize:source:{source_key}",
+                ),
+                limit=settings.consumer_oauth_start_throttle_limit,
+                window_seconds=settings.consumer_oauth_start_throttle_window_seconds,
+                block_seconds=settings.consumer_oauth_start_throttle_block_seconds,
+                now=now,
+                engine=self._engine,
+            )
+            if blocked_until is not None and blocked_until > now:
+                retry_after = max(1, math.ceil((blocked_until - now).total_seconds()))
+                raise ConsumerOAuthError(
+                    "temporarily_unavailable",
+                    "too many authorization requests",
+                    status=429,
+                    headers={"Retry-After": str(retry_after)},
+                )
+        expires_at = now + timedelta(seconds=self.config.authorization_ttl_seconds)
+        request_id = await store.start_authorization(
+            parameters.client_id,
+            parameters.redirect_uri,
+            parameters.scopes,
+            parameters.state,
+            digest_secret(parameters.state),
+            parameters.nonce,
+            parameters.code_challenge,
+            parameters.authorization_mode,
+            expires_at,
+            engine=self._engine,
+        )
+        if request_id is None:
+            raise _invalid_request()
+        return ConsumerAuthorizationStart(request_id, client.display_name, expires_at)
+
+    async def get_authorization(self, request_id: uuid.UUID) -> ConsumerAuthorizationStart:
+        row = await store.authorization_by_id(request_id, engine=self._engine)
+        now = datetime.now(UTC)
+        if (
+            row is None
+            or row.expires_at <= now
+            or row.approved_at is not None
+            or row.denied_at is not None
+            or row.consumed_at is not None
+        ):
+            raise _invalid_request("authorization request is unknown, expired, or already decided")
+        client = await store.client_by_id(row.client_id, engine=self._engine)
+        if client is None or client.disabled_at is not None:
+            raise _invalid_request("unknown or disabled consumer client")
+        return ConsumerAuthorizationStart(row.id, client.display_name, row.expires_at)
+
+    async def _connections(
+        self, tenant_id: uuid.UUID, user_id: uuid.UUID
+    ) -> tuple[ConsumerConnectionMetadata, ...]:
         async with session_scope(tenant_id, user_id=user_id, engine=self._engine) as session:
             rows = (
                 (
@@ -317,7 +405,7 @@ class ConsumerOAuthService:
                 .scalars()
                 .all()
             )
-        connections = tuple(
+        return tuple(
             ConsumerConnectionMetadata(
                 id=row.id,
                 kind=row.kind,
@@ -328,45 +416,116 @@ class ConsumerOAuthService:
             )
             for row in sorted(rows, key=lambda item: (item.slug, item.id))
         )
-        now = datetime.now(UTC)
-        expires_at = now + timedelta(seconds=self.config.authorization_ttl_seconds)
+
+    async def continue_authorization(
+        self,
+        caller: Caller,
+        request_id: uuid.UUID,
+        *,
+        user_display_name: str | None = None,
+        browser_token_hash: str | None = None,
+    ) -> ConsumerConsent:
+        """Bind an authenticated EndUser and rotate the consent capability atomically."""
+        user_id, tenant_id = _require_end_user(caller)
         consent_token = random_protocol_secret()
-        request_id = await store.create_authorization(
+        row = await store.bind_authorization(
+            request_id,
             user_id,
-            parameters.client_id,
-            parameters.redirect_uri,
-            parameters.scopes,
-            digest_secret(parameters.state),
-            parameters.nonce,
             digest_secret(consent_token),
-            parameters.code_challenge,
-            expires_at,
+            browser_token_hash,
+            datetime.now(UTC),
             engine=self._engine,
         )
-        if request_id is None:
-            raise _invalid_request()
-        user_name = caller.oidc_subject or str(user_id)
+        if row is None or row.state is None:
+            raise _invalid_request("authorization request is unknown, expired, already decided, or bound to another user")
+        connections = await self._connections(tenant_id, user_id)
+        client = await store.client_by_id(row.client_id, engine=self._engine)
+        if client is None or client.disabled_at is not None:
+            raise _invalid_request("unknown or disabled consumer client")
+        parameters = ConsumerAuthorizationParameters(
+            client_id=row.client_id,
+            redirect_uri=row.redirect_uri,
+            scopes=row.scopes,
+            state=row.state,
+            nonce=row.oidc_nonce,
+            code_challenge=row.code_challenge,
+            authorization_mode=cast(Literal["full", "bootstrap"], row.authorization_mode),
+        )
         return ConsumerConsent(
             request_id=request_id,
             consent_token=consent_token,
             client_display_name=client.display_name,
-            user_display_name=user_name,
+            user_display_name=user_display_name or caller.oidc_subject or str(user_id),
             parameters=parameters,
             connections=connections,
-            expires_at=expires_at,
+            expires_at=row.expires_at,
         )
 
-    @staticmethod
-    def _continuation_matches(
-        row: store.ConsumerAuthorizationRow, parameters: ConsumerAuthorizationParameters
-    ) -> bool:
-        return (
-            row.client_id == parameters.client_id
-            and row.redirect_uri == parameters.redirect_uri
-            and row.scopes == parameters.scopes
-            and row.code_challenge == parameters.code_challenge
-            and hmac.compare_digest(row.state_hash, digest_secret(parameters.state))
-            and hmac.compare_digest(row.oidc_nonce.encode("utf-8"), parameters.nonce.encode("utf-8"))
+    async def begin_authorization(
+        self, caller: Caller, parameters: ConsumerAuthorizationParameters
+    ) -> ConsumerConsent:
+        started = await self.start_authorization(parameters)
+        return await self.continue_authorization(caller, started.request_id)
+
+    async def _enterprise_browser_caller(
+        self, request_id: uuid.UUID, browser_token: str
+    ) -> tuple[Caller, str]:
+        if not browser_token or len(browser_token) > 512:
+            raise ConsumerOAuthError("access_denied", "enterprise browser authentication is invalid", status=401)
+        row = await store.authorization_for_browser(
+            request_id, digest_secret(browser_token), datetime.now(UTC), engine=self._engine
+        )
+        if row is None or row.user_id is None or row.tenant_id is None:
+            raise ConsumerOAuthError("access_denied", "enterprise browser authentication is invalid", status=401)
+        async with session_scope(row.tenant_id, user_id=row.user_id, engine=self._engine) as session:
+            user = await session.get(EndUser, row.user_id)
+        if user is None or user.disabled_at is not None:
+            raise ConsumerOAuthError("access_denied", "enterprise browser authentication is invalid", status=401)
+        caller = Caller(
+            id=str(user.id),
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            roles=frozenset(user.roles),
+            groups=frozenset(user.groups),
+            kind="oidc",
+            oidc_subject=str(user.id),
+        )
+        return caller, user.display_name
+
+    async def bind_enterprise_authorization(self, request_id: uuid.UUID, caller: Caller) -> str:
+        browser_token = random_protocol_secret()
+        await self.continue_authorization(
+            caller, request_id, browser_token_hash=digest_secret(browser_token)
+        )
+        return browser_token
+
+    async def continue_enterprise_authorization(
+        self, request_id: uuid.UUID, browser_token: str
+    ) -> ConsumerConsent:
+        caller, display_name = await self._enterprise_browser_caller(request_id, browser_token)
+        return await self.continue_authorization(
+            caller,
+            request_id,
+            user_display_name=display_name,
+            browser_token_hash=digest_secret(browser_token),
+        )
+
+    async def decide_enterprise_authorization(
+        self,
+        request_id: uuid.UUID,
+        browser_token: str,
+        *,
+        consent_token: str,
+        decision: Literal["approve", "deny"],
+        connection_ids: tuple[uuid.UUID, ...],
+    ) -> ConsumerAuthorizationDecision:
+        caller, _ = await self._enterprise_browser_caller(request_id, browser_token)
+        return await self.decide_authorization(
+            caller,
+            request_id=request_id,
+            consent_token=consent_token,
+            decision=decision,
+            connection_ids=connection_ids,
         )
 
     async def decide_authorization(
@@ -375,24 +534,24 @@ class ConsumerOAuthService:
         *,
         request_id: uuid.UUID,
         consent_token: str,
-        parameters: ConsumerAuthorizationParameters,
         decision: Literal["approve", "deny"],
         connection_ids: tuple[uuid.UUID, ...],
     ) -> ConsumerAuthorizationDecision:
         user_id, _ = _require_end_user(caller)
         row = await store.authorization_for_user(request_id, user_id, engine=self._engine)
-        if row is None or not self._continuation_matches(row, parameters):
+        if row is None or row.state is None or row.tenant_id is None or row.user_id is None:
             raise _invalid_request("authorization request is unknown or has changed")
         if len(consent_token) > 512:
             raise _invalid_request()
         now = datetime.now(UTC)
+        state_hash = digest_secret(row.state)
         if decision == "deny":
             async with session_scope(row.tenant_id, user_id=user_id, engine=self._engine) as session:
                 redirect_uri = await store.deny_authorization(
                     request_id,
                     user_id,
                     digest_secret(consent_token),
-                    digest_secret(parameters.state),
+                    state_hash,
                     now,
                     session=session,
                 )
@@ -407,17 +566,23 @@ class ConsumerOAuthService:
                     status="denied",
                     detail_json={"request_id": str(request_id), "client_id": row.client_id, "decision": "deny"},
                 )
-            return ConsumerAuthorizationDecision(redirect_uri=redirect_uri, state=parameters.state)
+            return ConsumerAuthorizationDecision(redirect_uri=redirect_uri, state=row.state)
 
-        if not connection_ids or len(connection_ids) > 50 or len(set(connection_ids)) != len(connection_ids):
-            raise _invalid_request("at least one unique personal connection must be selected")
+        if len(connection_ids) > 50 or len(set(connection_ids)) != len(connection_ids):
+            raise _invalid_request("connection selection must contain unique personal connections")
+        if not connection_ids and row.authorization_mode != "bootstrap":
+            raise _invalid_request("at least one personal connection must be selected in full mode")
+        if row.authorization_mode == "bootstrap" and not (
+            len(row.scopes) == 3 and set(row.scopes) == BOOTSTRAP_SCOPES
+        ):
+            raise ConsumerOAuthError("invalid_scope", "bootstrap authorization has invalid scopes")
         code = random_protocol_secret()
         async with session_scope(row.tenant_id, user_id=user_id, engine=self._engine) as session:
             redirect_uri = await store.approve_authorization(
                 request_id,
                 user_id,
                 digest_secret(consent_token),
-                digest_secret(parameters.state),
+                state_hash,
                 digest_secret(code),
                 connection_ids,
                 now,
@@ -441,7 +606,7 @@ class ConsumerOAuthService:
                     "connection_ids": [str(value) for value in connection_ids],
                 },
             )
-        return ConsumerAuthorizationDecision(redirect_uri=redirect_uri, state=parameters.state, code=code)
+        return ConsumerAuthorizationDecision(redirect_uri=redirect_uri, state=row.state, code=code)
 
     def _token_parameters(
         self, audience: str, scope: str | None, default_scopes: tuple[str, ...]
@@ -470,7 +635,7 @@ class ConsumerOAuthService:
             raise _invalid_grant()
         code_hash = digest_secret(code)
         row = await store.authorization_by_code(code_hash, client.id, engine=self._engine)
-        if row is None:
+        if row is None or row.tenant_id is None or row.user_id is None:
             raise _invalid_grant()
         try:
             challenge = pkce_challenge(code_verifier)

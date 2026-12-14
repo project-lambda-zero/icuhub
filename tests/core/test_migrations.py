@@ -22,7 +22,7 @@ from icuhub.kit.types import SecretRef
 from icuhub.settings import get_settings
 from icuhub.storage.db import create_engine, session_scope
 
-_APPLICATION_TABLE_COUNT = 38
+_APPLICATION_TABLE_COUNT = 43
 
 
 async def _public_tables(url: str) -> list[str]:

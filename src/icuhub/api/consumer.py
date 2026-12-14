@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hmac
 import html
 import uuid
 from datetime import datetime
@@ -17,7 +18,17 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from icuhub.api.auth import current_caller
+from icuhub.api.browser import (
+    BROWSER_CSRF_COOKIE_NAME,
+    ENTERPRISE_BROWSER_COOKIE_NAME,
+    browser_headers,
+    get_local_auth_service,
+    local_caller,
+    optional_local_session,
+    require_enterprise_origin,
+)
 from icuhub.api.consumer_auth import get_consumer_oauth_service
+from icuhub.api.problems import AuthenticationError
 from icuhub.connectors import CONNECTORS
 from icuhub.core.auth_types import Caller
 from icuhub.core.consumer_oauth import (
@@ -28,13 +39,14 @@ from icuhub.core.consumer_oauth import (
     ConsumerTokenResult,
 )
 from icuhub.core.consumer_tokens import ConsumerOAuthConfigurationError
+from icuhub.core.local_auth import LocalAuthError, LocalAuthService
 from icuhub.kit.manifest import build_manifest
+from icuhub.settings import get_settings
 from icuhub.storage.consumer import ConsumerClientRow, ConsumerConnectionMetadata, ConsumerGrantMetadata
 
 __all__ = ["register_consumer_routes", "router"]
 
 router = APIRouter(tags=["consumer-oauth"])
-_NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 _FORM_LIMIT = 16_384
 _AUTHORIZE_FIELDS = {
     "response_type",
@@ -45,17 +57,19 @@ _AUTHORIZE_FIELDS = {
     "nonce",
     "code_challenge",
     "code_challenge_method",
+    "authorization_mode",
 }
-_CONSENT_FIELDS = _AUTHORIZE_FIELDS | {
+_CONSENT_FIELDS = {
     "request_id",
     "consent_token",
     "consent",
     "connection_id",
+    "csrf_token",
 }
 
 
 def _headers(extra: dict[str, str] | None = None) -> dict[str, str]:
-    return {**_NO_STORE, **(extra or {})}
+    return browser_headers(extra)
 
 
 def _json(status: int, payload: dict[str, Any], headers: dict[str, str] | None = None) -> JSONResponse:
@@ -134,6 +148,7 @@ def _parameters(values: dict[str, str | list[str]]) -> ConsumerAuthorizationPara
         state=_required(values, "state"),
         nonce=_required(values, "nonce"),
         code_challenge=_required(values, "code_challenge"),
+        authorization_mode=_optional(values, "authorization_mode") or "full",
     )
 
 
@@ -153,20 +168,15 @@ def _consent_template() -> Template:
     )
 
 
-def _render_consent(consent: ConsumerConsent) -> HTMLResponse:
+def _render_consent(consent: ConsumerConsent, *, csrf_token: str | None = None) -> HTMLResponse:
     parameters = consent.parameters
     hidden = [
-        _hidden("response_type", "code"),
-        _hidden("client_id", parameters.client_id),
-        _hidden("redirect_uri", parameters.redirect_uri),
-        _hidden("scope", " ".join(parameters.scopes)),
-        _hidden("state", parameters.state),
-        _hidden("nonce", parameters.nonce),
-        _hidden("code_challenge", parameters.code_challenge),
-        _hidden("code_challenge_method", "S256"),
         _hidden("request_id", str(consent.request_id)),
         _hidden("consent_token", consent.consent_token),
     ]
+    if csrf_token is not None:
+        hidden.append(_hidden("csrf_token", csrf_token))
+    bootstrap = parameters.authorization_mode == "bootstrap"
     connections: list[str] = []
     for connection in consent.connections:
         identifier = html.escape(str(connection.id), quote=True)
@@ -175,7 +185,13 @@ def _render_consent(consent: ConsumerConsent) -> HTMLResponse:
             f'<label><input type="checkbox" name="connection_id" value="{identifier}"> {label}</label>'
         )
     if not connections:
-        connections.append("<p>No active personal connections are available. Create one before approving.</p>")
+        message = (
+            "No personal connection exists yet. You may approve this bootstrap request, create your first connection, "
+            "and then explicitly authorize it."
+            if bootstrap
+            else "No active personal connections are available. Create one before approving."
+        )
+        connections.append(f"<p>{message}</p>")
     content = _consent_template().substitute(
         client_name=html.escape(consent.client_display_name),
         user_name=html.escape(consent.user_display_name),
@@ -183,21 +199,15 @@ def _render_consent(consent: ConsumerConsent) -> HTMLResponse:
         hidden_fields="\n".join(hidden),
         connection_fields="\n".join(connections),
         expires_at=html.escape(consent.expires_at.isoformat()),
-        approve_disabled="" if consent.connections else "disabled",
-    )
-    return HTMLResponse(
-        content,
-        headers=_headers(
-            {
-                "Content-Security-Policy": (
-                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
-                    "base-uri 'none'; frame-ancestors 'none'"
-                ),
-                "Referrer-Policy": "no-referrer",
-                "X-Frame-Options": "DENY",
-            }
+        approve_disabled="" if bootstrap or consent.connections else "disabled",
+        selection_help=(
+            "Optionally select existing personal connections. Bootstrap permits an empty selection; "
+            "a later full authorization is required before execution."
+            if bootstrap
+            else "Select the personal connections this grant may use. Connections created later are not included."
         ),
     )
+    return HTMLResponse(content, headers=_headers())
 
 
 async def _form(
@@ -319,16 +329,76 @@ def _token(result: ConsumerTokenResult) -> dict[str, Any]:
     return payload
 
 
+async def _optional_direct_caller(request: Request) -> Caller | None:
+    if not request.headers.get("authorization"):
+        return None
+    try:
+        return await current_caller(request)
+    except AuthenticationError as exc:
+        raise ConsumerOAuthError("access_denied", "direct end-user authentication failed", status=401) from exc
+
+
+def _login_redirect(request_id: uuid.UUID) -> Response:
+    settings = get_settings()
+    if not (settings.local_auth_enabled or settings.signup_enabled or settings.oidc_browser_client_id):
+        raise ConsumerOAuthError(
+            "temporarily_unavailable", "consumer browser authentication is not configured", status=503
+        )
+    return _redirect("/auth/login", {"request_id": str(request_id)})
+
+
+def _local_csrf(request: Request) -> str | None:
+    return request.cookies.get(BROWSER_CSRF_COOKIE_NAME)
+
+
 @router.get("/oauth/authorize", response_class=HTMLResponse)
 async def authorize(
     request: Request,
-    caller: Caller = Depends(current_caller),
+    direct_caller: Caller | None = Depends(_optional_direct_caller),
+    local: LocalAuthService = Depends(get_local_auth_service),
     service: ConsumerOAuthService = Depends(get_consumer_oauth_service),
 ) -> Response:
     try:
-        values = _pairs(request.url.query, allowed=_AUTHORIZE_FIELDS)
-        consent = await service.begin_authorization(caller, _parameters(values))
-        return _render_consent(consent)
+        values = _pairs(request.url.query, allowed=_AUTHORIZE_FIELDS | {"request_id"})
+        if "request_id" in values:
+            if set(values) != {"request_id"}:
+                raise ConsumerOAuthError("invalid_request", "continuation accepts only the authorization request id")
+            request_id = _uuid(_required(values, "request_id"))
+            if direct_caller is not None:
+                consent = await service.continue_authorization(direct_caller, request_id)
+                return _render_consent(consent)
+            local_session = await optional_local_session(request, local, require_csrf=True)
+            if local_session is not None:
+                consent = await service.continue_authorization(
+                    local_caller(local_session),
+                    request_id,
+                    user_display_name=local_session.principal.display_name,
+                )
+                return _render_consent(consent, csrf_token=_local_csrf(request))
+            enterprise_token = request.cookies.get(ENTERPRISE_BROWSER_COOKIE_NAME)
+            if enterprise_token is not None:
+                consent = await service.continue_enterprise_authorization(request_id, enterprise_token)
+                return _render_consent(consent)
+            return _login_redirect(request_id)
+
+        parameters = _parameters(values)
+        started = await service.start_authorization(
+            parameters,
+            source_key=request.client.host if request.client is not None else "unknown",
+            throttle=direct_caller is None,
+        )
+        if direct_caller is not None:
+            consent = await service.continue_authorization(direct_caller, started.request_id)
+            return _render_consent(consent)
+        local_session = await optional_local_session(request, local, require_csrf=True)
+        if local_session is not None:
+            consent = await service.continue_authorization(
+                local_caller(local_session),
+                started.request_id,
+                user_display_name=local_session.principal.display_name,
+            )
+            return _render_consent(consent, csrf_token=_local_csrf(request))
+        return _login_redirect(started.request_id)
     except ConsumerOAuthError as exc:
         return _error(exc)
 
@@ -336,12 +406,12 @@ async def authorize(
 @router.post("/oauth/authorize")
 async def authorize_decision(
     request: Request,
-    caller: Caller = Depends(current_caller),
+    direct_caller: Caller | None = Depends(_optional_direct_caller),
+    local: LocalAuthService = Depends(get_local_auth_service),
     service: ConsumerOAuthService = Depends(get_consumer_oauth_service),
 ) -> Response:
     try:
         values = await _form(request, allowed=_CONSENT_FIELDS, repeated={"connection_id"})
-        parameters = _parameters(values)
         request_id = _uuid(_required(values, "request_id"))
         consent_token = _required(values, "consent_token")
         decision = _required(values, "consent")
@@ -351,19 +421,47 @@ async def authorize_decision(
         if not isinstance(raw_connections, list):
             raise ConsumerOAuthError("invalid_request", "invalid connection selection")
         connection_ids = tuple(_uuid(value) for value in raw_connections)
-        decided = await service.decide_authorization(
-            caller,
-            request_id=request_id,
-            consent_token=consent_token,
-            parameters=parameters,
-            decision=cast(Literal["approve", "deny"], decision),
-            connection_ids=connection_ids,
-        )
+        local_session = await optional_local_session(request, local, require_csrf=True)
+        if direct_caller is None and local_session is not None:
+            local.require_exact_origin(request.headers.get("origin"))
+            supplied_csrf = _required(values, "csrf_token")
+            cookie_csrf = request.cookies.get(BROWSER_CSRF_COOKIE_NAME, "")
+            if not hmac.compare_digest(supplied_csrf, cookie_csrf) or not local_session.csrf_matches(supplied_csrf):
+                raise ConsumerOAuthError("invalid_request", "browser request CSRF validation failed")
+            decided = await service.decide_authorization(
+                local_caller(local_session),
+                request_id=request_id,
+                consent_token=consent_token,
+                decision=cast(Literal["approve", "deny"], decision),
+                connection_ids=connection_ids,
+            )
+        elif direct_caller is not None:
+            decided = await service.decide_authorization(
+                direct_caller,
+                request_id=request_id,
+                consent_token=consent_token,
+                decision=cast(Literal["approve", "deny"], decision),
+                connection_ids=connection_ids,
+            )
+        else:
+            enterprise_token = request.cookies.get(ENTERPRISE_BROWSER_COOKIE_NAME)
+            if enterprise_token is None:
+                raise ConsumerOAuthError("access_denied", "browser authentication is required", status=401)
+            require_enterprise_origin(request)
+            decided = await service.decide_enterprise_authorization(
+                request_id,
+                enterprise_token,
+                consent_token=consent_token,
+                decision=cast(Literal["approve", "deny"], decision),
+                connection_ids=connection_ids,
+            )
         if decided.code is None:
             return _redirect(decided.redirect_uri, {"error": "access_denied", "state": decided.state})
         return _redirect(decided.redirect_uri, {"code": decided.code, "state": decided.state})
-    except ConsumerOAuthError as exc:
-        return _error(exc)
+    except (ConsumerOAuthError, LocalAuthError) as exc:
+        if isinstance(exc, ConsumerOAuthError):
+            return _error(exc)
+        return _json(400, {"error": "invalid_request", "error_description": "browser request validation failed"})
 
 
 @router.post("/oauth/token")

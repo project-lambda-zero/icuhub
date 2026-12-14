@@ -21,6 +21,7 @@ dependencies = [
   "defusedxml==0.7.1",
   "PyYAML==6.0.2",
   "cryptography==50.0.2",
+  "argon2-cffi==25.1.0",
   "fastapi==0.162.2",
   "uvicorn==0.54.0",
   "sqlalchemy[asyncio]==2.1.8",
