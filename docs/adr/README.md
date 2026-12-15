@@ -24,8 +24,9 @@
 | [0020](0020-mvp-scope.md) | MVP scope: ten vendors, every specced edition, full hub runtime | Accepted |
 | [0021](0021-service-stack-dependencies.md) | Service stack dependency set | Accepted |
 | [0022](0022-safe-kubeconfig-yaml.md) | Safe kubeconfig YAML parsing | Accepted |
+| [0023](0023-aila-rendered-account-consent.md) | AILA-rendered local account and consent flow | Accepted |
 
 Format: Status, Date, Closes (decision ID, when applicable), Context, Decision,
-Consequences, Requirements affected. Decisions D1-D21 are closed (`docs/BRD.md`
-section 18). New open decisions are appended there as D22 onward until an ADR closes
+Consequences, Requirements affected. Decisions D1-D22 are closed (`docs/BRD.md`
+section 18). New open decisions are appended there as D23 onward until an ADR closes
 them.

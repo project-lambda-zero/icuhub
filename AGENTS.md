@@ -27,7 +27,7 @@ audit, OCSF/SARIF normalization.
 
 ## 3. Status
 
-**Phase 1 (`docs/ROADMAP.md`).** Decisions D1-D21 are closed. The shared schema package
+**Phase 1 (`docs/ROADMAP.md`).** Decisions D1-D22 are closed. The shared schema package
 `packages/icuhub-schemas` (OCSF 1.9.0, SARIF 2.1.0, CloudEvents envelope, finding
 fingerprint) and the CI license check exist. The service itself (`src/icuhub`) has no
 runtime code yet. Do not describe features as implemented until they are.
@@ -53,11 +53,11 @@ ID (for example `FR-POL-03`, `F-100`).
 
 ## 4. Decisions: do not resolve them yourself
 
-`docs/BRD.md` section 18 records decisions D1-D21, all closed by ADR-0004..0021. Any new
-choice with real tradeoffs (a new dependency, a new engine, a scope change) is appended
-there as D22 onward with options and a recommendation. An agent MUST NOT pick an option,
-add a dependency that implies an option, or write code that assumes one. Ask the
-operator. When a decision is made, record it as an ADR in `docs/adr/` and update BRD
+`docs/BRD.md` section 18 records decisions D1-D22, all closed by ADR-0004..0021 and
+ADR-0023. Any new choice with real tradeoffs (a new dependency, a new engine, a scope
+change) is appended there as D23 onward with options and a recommendation. An agent
+MUST NOT pick an option, add a dependency that implies an option, or write code that
+assumes one. Ask the operator. When a decision is made, record it as an ADR in `docs/adr/` and update BRD
 section 18. A dependency named in an accepted ADR may be added when its phase starts.
 
 ## 5. Hard rules

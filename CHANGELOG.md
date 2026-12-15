@@ -90,6 +90,19 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Archer action planning permits only declared authentication and read-only POST endpoints, and cached clients no longer retain the planning facade into apply.
 - One-shot test scenarios dispose per-loop database pools before loop shutdown, preventing connection exhaustion across the offline suite.
 
+## [0.0.2] - 2026-12-15 -- AILA-rendered local account and consent
+
+### Added
+
+- Existing authorization and local-account routes now support credentialed JSON content negotiation and bounded JSON object request bodies for authentication requirements, form capabilities and CSRF, login, signup, verification, recovery, consent, and final registered callback delivery. AILA can render the complete manual flow without hosted HTML navigation or a second credential-verification path.
+- Verification and recovery emails target AILA settings with fragment-carried one-time capabilities when an AILA origin is configured; hosted fragment links remain available otherwise.
+- D22 and ADR-0023 record the approved exact-origin AILA account and consent integration.
+
+### Changed
+
+- Exact AILA-origin CORS now permits credentials. JSON account and consent POSTs require the configured AILA Origin, while hosted HTML POSTs retain the ICUHUB public-origin requirement.
+- Cross-origin AILA JSON responses use `SameSite=None; Secure` for session, CSRF, and form cookies; hosted HTML responses always retain `SameSite=Lax`, including deployments with a cross-origin AILA integration.
+
 ## [0.0.1] - 2026-11-05 -- design documents and repository setup
 
 ### Added

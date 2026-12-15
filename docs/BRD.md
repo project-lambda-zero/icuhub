@@ -505,7 +505,7 @@ applies it. The table below lists the approaches adopted before that survey.
 
 ## 18. Decisions
 
-All decisions D1-D21 are closed. New open decisions are appended as D22 onward with
+All decisions D1-D22 are closed. New open decisions are appended as D23 onward with
 options and a recommendation, and stay open until an ADR closes them.
 
 | ID | Decision | Options considered | Outcome | ADR |
@@ -531,6 +531,7 @@ options and a recommendation, and stay open until an ADR closes them.
 | D19 | Hub runtime depth in the MVP | Kit and connectors only; kit, core, REST, webhooks; full runtime with Kafka relay and MCP | Full runtime including the Kafka relay and MCP (operator) | [0020](adr/0020-mvp-scope.md) |
 | D20 | Service stack dependencies | FastAPI, uvicorn, SQLAlchemy and Alembic, defusedxml, cryptography; the same without an ORM | FastAPI, uvicorn, SQLAlchemy 2 and Alembic, defusedxml, cryptography, aiokafka, mcp (operator) | [0021](adr/0021-service-stack-dependencies.md) |
 | D21 | ADR-0010 wave 1 under the MVP | MVP replaces wave 1; MVP adds to wave 1 | MVP adds to wave 1; F5, GTI, SMTP stay (operator) | [0020](adr/0020-mvp-scope.md) |
+| D22 | Consumer-rendered local account and consent flow | Redirect-only ICUHUB HTML; proxy credentials through AILA; exact-origin JSON content negotiation on existing ICUHUB routes | AILA renders existing ICUHUB account and consent services through credentialed JSON; exact AILA Origin and CORS, secure cross-origin cookies, AILA fragment email links, and final callback navigation only (operator) | [0023](adr/0023-aila-rendered-account-consent.md) |
 
 ## 19. Glossary
 

@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import Depends, FastAPI
 from sqlalchemy import text
 
+import icuhub.api.browser as browser_api
 import icuhub.api.consumer as consumer_api
 import icuhub.core.consumer_oauth as consumer_core
 from icuhub.api.browser import get_local_auth_service
@@ -54,6 +55,7 @@ REDIRECT_URI = "https://aila.example.test/oauth/callback"
 SCOPES = ("actions:execute", "connections:manage", "connections:read", "offline_access", "operations:execute")
 ISSUER = "https://idp.example.test"
 HUB_ISSUER = "https://hub.example.test"
+AILA_ORIGIN = "https://aila.example.test"
 
 
 @dataclass
@@ -1058,6 +1060,198 @@ def test_local_browser_session_can_consent_without_bearer_authority(consumer: Co
     status, _, body = _exchange(consumer, _code(location), verifier)
     assert status == 200, body
     assert _json(body)["sub"] == str(consumer.user_id)
+
+
+def test_json_local_account_authorization_consent_origin_and_final_callback(
+    consumer: ConsumerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = get_settings().model_copy(
+        update={
+            "local_auth_enabled": True,
+            "signup_enabled": True,
+            "recovery_enabled": True,
+            "aila_origin": AILA_ORIGIN,
+        }
+    )
+    monkeypatch.setattr(consumer_api, "get_settings", lambda: configured)
+    monkeypatch.setattr(browser_api, "get_settings", lambda: configured)
+    consumer.active["caller"] = None  # type: ignore[assignment]
+
+    csrf = secrets.token_urlsafe(32)
+    now = datetime.now(UTC)
+    principal = LocalPrincipal(
+        account_id=uuid.uuid4(),
+        user_id=consumer.user_id,
+        tenant_id=consumer.tenant_id,
+        email="json-local@example.test",
+        display_name="JSON Local Person",
+        roles=frozenset(),
+        groups=frozenset(),
+    )
+    session = LocalBrowserSession(
+        session_id=uuid.uuid4(),
+        principal=principal,
+        csrf_hash=hashlib.sha256(f"icuhub-local-browser-csrf\0{csrf}".encode()).hexdigest(),
+        created_at=now,
+        last_seen_at=now,
+        expires_at=now + timedelta(hours=1),
+        idle_expires_at=now + timedelta(hours=1),
+    )
+
+    class LocalAdapter:
+        async def authenticate_browser_session(
+            self, token: str, *, csrf_token: str | None = None, require_csrf: bool = False
+        ) -> LocalBrowserSession:
+            if token != "aila-local-session" or (require_csrf and not session.csrf_matches(csrf_token or "")):
+                raise LocalAuthenticationError("invalid session")
+            return session
+
+        def require_exact_origin(self, origin: str | None) -> None:
+            if origin != HUB_ISSUER:
+                raise LocalCsrfError("invalid origin")
+
+        def require_aila_origin(self, origin: str | None) -> None:
+            if origin != AILA_ORIGIN:
+                raise LocalCsrfError("invalid origin")
+
+    consumer.app.dependency_overrides[get_local_auth_service] = lambda: LocalAdapter()
+    cookie = f"__Host-icuhub_session=aila-local-session; __Host-icuhub_csrf={csrf}"
+    query = _authorization_query()
+    verifier = query.pop("code_verifier")
+    status, headers, body = consumer.call(
+        "GET", "/oauth/authorize?" + urlencode(query), {"Accept": "application/json"}
+    )
+    assert status == 200, body
+    assert "location" not in headers
+    required = _json(body)
+    assert required["status"] == "authentication_required"
+    assert required["capabilities"] == {
+        "local_auth": True,
+        "signup": True,
+        "recovery": True,
+        "enterprise_sso_url": None,
+    }
+    request_id = required["request_id"]
+    assert datetime.fromisoformat(required["expires_at"]) > now
+
+    status, _, body = consumer.call(
+        "GET", f"/oauth/authorize?request_id={request_id}", {"Accept": "application/json"}
+    )
+    assert status == 200
+    assert _json(body)["status"] == "authentication_required"
+
+    status, _, body = consumer.call(
+        "GET",
+        f"/oauth/authorize?request_id={request_id}",
+        {"Accept": "application/json", "Cookie": cookie},
+    )
+    assert status == 200, body
+    consent = _json(body)
+    assert consent["status"] == "consent_required"
+    assert consent["request_id"] == request_id
+    assert consent["client_name"] == "AILA test consumer"
+    assert consent["user_name"] == "JSON Local Person"
+    assert consent["scopes"] == ["connections:read"]
+    assert consent["authorization_mode"] == "full"
+    assert consent["csrf_token"] == csrf
+    assert datetime.fromisoformat(consent["expires_at"]) > now
+    assert consent["connections"]
+    assert set(consent["connections"][0]) == {"connection_id", "kind", "slug", "display_name", "status"}
+    assert consent["connections"][0]["status"] == "active"
+
+    submitted = {
+        "request_id": request_id,
+        "consent_token": consent["consent_token"],
+        "csrf_token": csrf,
+        "consent": "approve",
+        "connection_id": [str(consumer.connection_ids[0])],
+    }
+    status, _, body = consumer.call(
+        "POST",
+        "/oauth/authorize",
+        {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Origin": HUB_ISSUER,
+            "Cookie": cookie,
+        },
+        json.dumps(submitted).encode(),
+    )
+    assert status == 403
+    assert _json(body)["error"] == "invalid_origin"
+    assert consent["consent_token"] not in body.decode()
+
+    invalid_submitted = {**submitted, "connection_id": str(consumer.connection_ids[0])}
+    status, _, body = consumer.call(
+        "POST",
+        "/oauth/authorize",
+        {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Origin": AILA_ORIGIN,
+            "Cookie": cookie,
+        },
+        json.dumps(invalid_submitted).encode(),
+    )
+    assert status == 400
+    assert _json(body)["error"] == "invalid_request"
+
+    status, headers, body = consumer.call(
+        "POST",
+        "/oauth/authorize",
+        {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Origin": AILA_ORIGIN,
+            "Cookie": cookie,
+        },
+        json.dumps(submitted).encode(),
+    )
+    assert status == 200, body
+    assert "location" not in headers
+    approved = _json(body)
+    assert approved["status"] == "approved"
+    callback = urlsplit(approved["redirect_uri"])
+    assert f"{callback.scheme}://{callback.netloc}{callback.path}" == REDIRECT_URI
+    assert parse_qs(callback.query)["state"] == [query["state"]]
+    status, _, body = _exchange(consumer, _code(approved["redirect_uri"]), verifier)
+    assert status == 200, body
+    assert _json(body)["sub"] == str(consumer.user_id)
+
+    denied_query = _authorization_query()
+    denied_query.pop("code_verifier")
+    status, _, body = consumer.call(
+        "GET",
+        "/oauth/authorize?" + urlencode(denied_query),
+        {"Accept": "application/json", "Cookie": cookie},
+    )
+    assert status == 200, body
+    denied_consent = _json(body)
+    denied_values = {
+        "request_id": denied_consent["request_id"],
+        "consent_token": denied_consent["consent_token"],
+        "csrf_token": csrf,
+        "consent": "deny",
+        "connection_id": [],
+    }
+    status, _, body = consumer.call(
+        "POST",
+        "/oauth/authorize",
+        {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Origin": AILA_ORIGIN,
+            "Cookie": cookie,
+        },
+        json.dumps(denied_values).encode(),
+    )
+    assert status == 200, body
+    denied = _json(body)
+    assert denied["status"] == "denied"
+    denied_callback = parse_qs(urlsplit(denied["redirect_uri"]).query)
+    assert denied_callback["error"] == ["access_denied"]
+    assert denied_callback["state"] == [denied_query["state"]]
+    assert "code" not in denied_callback
 
 
 def test_unauthenticated_authorization_starts_are_bounded_by_shared_db_throttle(

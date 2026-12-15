@@ -19,7 +19,11 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 
-from icuhub.api.browser import ENTERPRISE_BROWSER_COOKIE_NAME, browser_headers
+from icuhub.api.browser import (
+    ENTERPRISE_BROWSER_COOKIE_NAME,
+    browser_cookie_same_site,
+    browser_headers,
+)
 from icuhub.api.consumer_auth import get_consumer_oauth_service
 from icuhub.core.auth_types import Caller
 from icuhub.core.consumer_oauth import ConsumerOAuthError, ConsumerOAuthService
@@ -322,7 +326,7 @@ async def callback(
             path="/",
             secure=True,
             httponly=True,
-            samesite="lax",
+            samesite=browser_cookie_same_site(request).lower(),
             expires=expires_at,
         )
         return response

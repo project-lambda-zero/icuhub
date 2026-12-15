@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import html
+import json
 import re
 import secrets
 import uuid
@@ -11,11 +12,11 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from string import Template
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Message, Scope
 
@@ -42,10 +43,14 @@ __all__ = [
     "BROWSER_CSRF_COOKIE_NAME",
     "ENTERPRISE_BROWSER_COOKIE_NAME",
     "browser_headers",
+    "browser_cookie_same_site",
     "close_local_auth_service",
     "get_local_auth_service",
+    "json_requested",
+    "local_auth_capabilities",
     "local_caller",
     "optional_local_session",
+    "parse_json_object",
     "register_browser_routes",
     "require_enterprise_origin",
     "require_local_session",
@@ -105,6 +110,76 @@ def browser_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
     }
     headers.update(extra or {})
     return headers
+
+
+def json_requested(request: Request) -> bool:
+    """Select the AILA JSON representation only when JSON is explicitly accepted."""
+    return any(
+        item.split(";", 1)[0].strip().lower() == "application/json"
+        for item in request.headers.get("accept", "").split(",")
+    )
+
+
+def parse_json_object(raw: str) -> dict[str, Any]:
+    """Decode one JSON object while rejecting duplicate keys at every object depth."""
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate JSON object key")
+            value[key] = item
+        return value
+
+    try:
+        parsed = json.loads(raw, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("malformed JSON object") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("JSON request body must be an object")
+    return parsed
+
+
+def local_auth_capabilities(request_id: uuid.UUID) -> dict[str, Any]:
+    """Describe the existing account and enterprise first factors without exposing credentials."""
+    settings = get_settings()
+    enterprise_sso_url: str | None = None
+    if settings.oidc_browser_client_id is not None and settings.oidc_browser_redirect_uri is not None:
+        callback = urlsplit(settings.oidc_browser_redirect_uri)
+        enterprise_base = f"{callback.scheme}://{callback.netloc}"
+        enterprise_sso_url = (
+            f"{enterprise_base}/auth/oidc/start?{urlencode({'request_id': str(request_id)})}"
+        )
+    return {
+        "local_auth": settings.local_auth_enabled,
+        "signup": settings.signup_enabled,
+        "recovery": settings.recovery_enabled,
+        "enterprise_sso_url": enterprise_sso_url,
+    }
+
+
+def browser_cookie_same_site(request: Request) -> Literal["Lax", "None"]:
+    """Only negotiated cross-origin AILA JSON responses require SameSite=None."""
+    if not json_requested(request):
+        return "Lax"
+    settings = get_settings()
+    if settings.aila_origin is None:
+        return "Lax"
+    base = settings.public_base_url or settings.consumer_oauth_issuer or settings.oidc_browser_redirect_uri
+    if base:
+        parsed = urlsplit(base)
+        hub_origin = f"{parsed.scheme}://{parsed.netloc}"
+        if hmac.compare_digest(settings.aila_origin, hub_origin):
+            return "Lax"
+    return "None"
+
+
+def _json(status: int, payload: dict[str, Any]) -> JSONResponse:
+    return JSONResponse(status_code=status, content=payload, headers=browser_headers())
+
+
+def _json_error(status: int, error: str, message: str) -> JSONResponse:
+    return _json(status, {"error": error, "message": message})
 
 
 @lru_cache(maxsize=1)
@@ -169,25 +244,43 @@ def require_enterprise_origin(request: Request) -> None:
         raise LocalCsrfError("browser request Origin validation failed")
 
 
-def _cookie(name: str, value: str, *, expires_at: datetime | None = None) -> str:
-    parts = [f"{name}={value}", "Path=/", "Secure", "HttpOnly", "SameSite=Lax"]
+def _cookie(
+    name: str,
+    value: str,
+    *,
+    expires_at: datetime | None = None,
+    same_site: Literal["Lax", "None"] = "Lax",
+) -> str:
+    parts = [f"{name}={value}", "Path=/", "Secure", "HttpOnly", f"SameSite={same_site}"]
     if expires_at is not None:
         parts.append(f"Expires={expires_at.astimezone(UTC).strftime('%a, %d %b %Y %H:%M:%S GMT')}")
     return "; ".join(parts)
 
 
-def _clear_cookie(name: str) -> str:
-    return f"{name}=; Path=/; Secure; HttpOnly; SameSite=Lax; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"
+def _clear_cookie(name: str, *, same_site: Literal["Lax", "None"] = "Lax") -> str:
+    return (
+        f"{name}=; Path=/; Secure; HttpOnly; SameSite={same_site}; "
+        "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"
+    )
 
 
-def set_browser_session(response: Response, token: str, csrf_token: str, expires_at: datetime) -> None:
-    response.headers.append("Set-Cookie", browser_session_cookie(token, expires_at))
-    response.headers.append("Set-Cookie", _cookie(BROWSER_CSRF_COOKIE_NAME, csrf_token, expires_at=expires_at))
+def set_browser_session(
+    response: Response,
+    token: str,
+    csrf_token: str,
+    expires_at: datetime,
+    *,
+    same_site: Literal["Lax", "None"] = "Lax",
+) -> None:
+    response.headers.append("Set-Cookie", browser_session_cookie(token, expires_at, same_site=same_site))
+    response.headers.append(
+        "Set-Cookie", _cookie(BROWSER_CSRF_COOKIE_NAME, csrf_token, expires_at=expires_at, same_site=same_site)
+    )
 
 
-def clear_browser_session(response: Response) -> None:
-    response.headers.append("Set-Cookie", clear_browser_session_cookie())
-    response.headers.append("Set-Cookie", _clear_cookie(BROWSER_CSRF_COOKIE_NAME))
+def clear_browser_session(response: Response, *, same_site: Literal["Lax", "None"] = "Lax") -> None:
+    response.headers.append("Set-Cookie", clear_browser_session_cookie(same_site=same_site))
+    response.headers.append("Set-Cookie", _clear_cookie(BROWSER_CSRF_COOKIE_NAME, same_site=same_site))
 
 
 def _source_key(request: Request) -> str:
@@ -209,9 +302,11 @@ async def _valid_request(service: ConsumerOAuthService, request_id: uuid.UUID) -
 
 
 async def _form(request: Request, *, allowed: set[str]) -> dict[str, str]:
+    as_json = json_requested(request)
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if content_type != "application/x-www-form-urlencoded":
-        raise BrowserFormError("form encoding is required")
+    expected_content_type = "application/json" if as_json else "application/x-www-form-urlencoded"
+    if content_type != expected_content_type:
+        raise BrowserFormError("request body encoding is invalid")
     length = request.headers.get("content-length")
     try:
         if length is not None and int(length) > _FORM_LIMIT:
@@ -227,9 +322,21 @@ async def _form(request: Request, *, allowed: set[str]) -> dict[str, str]:
         chunks.append(chunk)
     try:
         raw = b"".join(chunks).decode("utf-8")
+        if as_json:
+            parsed = parse_json_object(raw)
+            if len(parsed) > 32:
+                raise BrowserFormError("too many JSON parameters")
+            json_values: dict[str, str] = {}
+            for key, value in parsed.items():
+                if key not in allowed:
+                    raise BrowserFormError("unsupported JSON parameter")
+                if not isinstance(value, str):
+                    raise BrowserFormError("JSON parameters must be strings")
+                json_values[key] = value
+            return json_values
         pairs = parse_qsl(raw, keep_blank_values=True, encoding="utf-8", errors="strict", max_num_fields=32)
     except (UnicodeError, ValueError) as exc:
-        raise BrowserFormError("malformed form body") from exc
+        raise BrowserFormError("malformed request body") from exc
     values: dict[str, str] = {}
     for key, value in pairs:
         if key not in allowed or key in values:
@@ -260,8 +367,13 @@ def _query(request: Request, *, allowed: set[str]) -> dict[str, str]:
     return values
 
 
-def _check_origin_and_csrf(request: Request, service: LocalAuthService, values: dict[str, str]) -> None:
-    service.require_exact_origin(request.headers.get("origin"))
+def _check_origin_and_csrf(
+    request: Request, service: LocalAuthService, values: dict[str, str], *, aila: bool = False
+) -> None:
+    if aila:
+        service.require_aila_origin(request.headers.get("origin"))
+    else:
+        service.require_exact_origin(request.headers.get("origin"))
     supplied = _required(values, "form_csrf")
     expected = request.cookies.get(_FORM_CSRF_COOKIE_NAME, "")
     if not _CAPABILITIES.fullmatch(supplied) or not hmac.compare_digest(supplied, expected):
@@ -332,7 +444,7 @@ def _form_page(request: Request, **kwargs: Any) -> HTMLResponse:
     hidden = dict(kwargs.pop("hidden"))
     hidden["form_csrf"] = csrf
     response = _page(request=request, hidden=hidden, **kwargs)
-    response.headers.append("Set-Cookie", _cookie(_FORM_CSRF_COOKIE_NAME, csrf))
+    response.headers.append("Set-Cookie", _cookie(_FORM_CSRF_COOKIE_NAME, csrf, same_site="Lax"))
     return response
 
 
@@ -350,11 +462,28 @@ async def login_page(
     request: Request,
     consumers: ConsumerOAuthService = Depends(get_consumer_oauth_service),
 ) -> Response:
+    as_json = json_requested(request)
     try:
         values = _query(request, allowed={"request_id", "error", "notice"})
         request_id = _request_id(_required(values, "request_id"))
         await _valid_request(consumers, request_id)
         settings = get_settings()
+        if as_json:
+            csrf = secrets.token_urlsafe(32)
+            response = _json(
+                200,
+                {
+                    "status": "form",
+                    "request_id": str(request_id),
+                    "form_csrf": csrf,
+                    "capabilities": local_auth_capabilities(request_id),
+                },
+            )
+            response.headers.append(
+                "Set-Cookie",
+                _cookie(_FORM_CSRF_COOKIE_NAME, csrf, same_site=browser_cookie_same_site(request)),
+            )
+            return response
         links: list[tuple[str, str]] = []
         if settings.signup_enabled:
             links.append(("Create an ICUHUB account", f"/auth/signup?{urlencode({'request_id': str(request_id)})}"))
@@ -382,6 +511,8 @@ async def login_page(
             links=links,
         )
     except (BrowserFormError, LocalAuthError):
+        if as_json:
+            return _json_error(400, "invalid", _ERRORS["invalid"])
         return HTMLResponse("Invalid or expired authorization request", status_code=400, headers=browser_headers())
 
 
@@ -391,12 +522,13 @@ async def login_submit(
     local: LocalAuthService = Depends(get_local_auth_service),
     consumers: ConsumerOAuthService = Depends(get_consumer_oauth_service),
 ) -> Response:
+    as_json = json_requested(request)
     request_id: uuid.UUID | None = None
     try:
         values = await _form(request, allowed={"request_id", "email", "password", "form_csrf"})
         request_id = _request_id(_required(values, "request_id"))
         await _valid_request(consumers, request_id)
-        _check_origin_and_csrf(request, local, values)
+        _check_origin_and_csrf(request, local, values, aila=as_json)
         principal = await local.login(
             email=_required(values, "email"), password=_required(values, "password"), source_key=_source_key(request)
         )
@@ -404,20 +536,43 @@ async def login_submit(
         issued = await local.create_browser_session(principal)
         if old_token is not None:
             await local.revoke_browser_session(old_token)
-        response = _redirect("/oauth/authorize", request_id)
-        set_browser_session(response, issued.token, issued.csrf_token, issued.session.expires_at)
+        response = (
+            _json(200, {"status": "authenticated", "request_id": str(request_id)})
+            if as_json
+            else _redirect("/oauth/authorize", request_id)
+        )
+        set_browser_session(
+            response,
+            issued.token,
+            issued.csrf_token,
+            issued.session.expires_at,
+            same_site=browser_cookie_same_site(request),
+        )
         return response
+    except LocalCsrfError:
+        if as_json:
+            return _json_error(403, "invalid_origin", _ERRORS["invalid"])
+        if request_id is not None:
+            return _redirect("/auth/login", request_id, error="credentials")
     except LocalAuthThrottledError:
+        if as_json:
+            return _json_error(429, "throttled", _ERRORS["throttled"])
         if request_id is not None:
             return _redirect("/auth/login", request_id, error="throttled")
     except LocalAuthDisabledError:
+        if as_json:
+            return _json_error(403, "disabled", _ERRORS["disabled"])
         if request_id is not None:
             return _redirect("/auth/login", request_id, error="disabled")
     except LocalAuthenticationError:
+        if as_json:
+            return _json_error(401, "credentials", _ERRORS["credentials"])
         if request_id is not None:
             return _redirect("/auth/login", request_id, error="credentials")
     except (BrowserFormError, LocalAuthError):
         pass
+    if as_json:
+        return _json_error(400, "invalid", _ERRORS["invalid"])
     if request_id is not None:
         return _redirect("/auth/login", request_id, error="invalid")
     return HTMLResponse("Invalid sign-in request", status_code=400, headers=browser_headers())
@@ -460,6 +615,7 @@ async def _email_request(
     *,
     operation: str,
 ) -> Response:
+    as_json = json_requested(request)
     request_id: uuid.UUID | None = None
     path = "/auth/resend" if operation == "resend" else ("/auth/signup" if operation == "signup" else "/auth/recover")
     try:
@@ -469,7 +625,7 @@ async def _email_request(
         values = await _form(request, allowed=allowed)
         request_id = _request_id(_required(values, "request_id"))
         await _valid_request(consumers, request_id)
-        _check_origin_and_csrf(request, local, values)
+        _check_origin_and_csrf(request, local, values, aila=as_json)
         if operation == "signup":
             await local.signup(
                 email=_required(values, "email"),
@@ -478,21 +634,36 @@ async def _email_request(
                 source_key=_source_key(request),
                 request_id=request_id,
             )
-            return _redirect("/auth/login", request_id, notice="verification")
-        if operation == "resend":
+            status = "verification_required"
+        elif operation == "resend":
             await local.resend_verification(
                 email=_required(values, "email"), source_key=_source_key(request), request_id=request_id
             )
-            return _redirect("/auth/login", request_id, notice="verification")
-        await local.request_recovery(
-            email=_required(values, "email"), source_key=_source_key(request), request_id=request_id
-        )
-        return _redirect("/auth/login", request_id, notice="recovery")
+            status = "verification_required"
+        else:
+            await local.request_recovery(
+                email=_required(values, "email"), source_key=_source_key(request), request_id=request_id
+            )
+            status = "recovery_sent"
+        if as_json:
+            return _json(200, {"status": status, "request_id": str(request_id)})
+        notice = "recovery" if operation == "recovery" else "verification"
+        return _redirect("/auth/login", request_id, notice=notice)
+    except LocalCsrfError:
+        if as_json:
+            return _json_error(403, "invalid_origin", _ERRORS["invalid"])
+        error = "invalid"
     except LocalAuthThrottledError:
+        if as_json:
+            return _json_error(429, "throttled", _ERRORS["throttled"])
         error = "throttled"
     except LocalAuthDisabledError:
+        if as_json:
+            return _json_error(403, "disabled", _ERRORS["disabled"])
         error = "disabled"
     except (BrowserFormError, LocalAuthError, ValueError):
+        if as_json:
+            return _json_error(400, "invalid", _ERRORS["invalid"])
         error = "invalid"
     if request_id is not None:
         return _redirect(path, request_id, error=error)
@@ -604,23 +775,46 @@ async def verification_submit(
     local: LocalAuthService = Depends(get_local_auth_service),
     consumers: ConsumerOAuthService = Depends(get_consumer_oauth_service),
 ) -> Response:
+    as_json = json_requested(request)
     request_id: uuid.UUID | None = None
     try:
         values = await _form(request, allowed={"request_id", "token"})
-        local.require_exact_origin(request.headers.get("origin"))
+        if as_json:
+            local.require_aila_origin(request.headers.get("origin"))
+        else:
+            local.require_exact_origin(request.headers.get("origin"))
         request_id = _request_id(_required(values, "request_id"))
         await _valid_request(consumers, request_id)
         principal = await local.verify_email(token=_required(values, "token"))
         if not local.settings.local_auth_enabled:
-            return _redirect("/auth/login", request_id, notice="verified")
+            return (
+                _json(200, {"status": "verified", "request_id": str(request_id)})
+                if as_json
+                else _redirect("/auth/login", request_id, notice="verified")
+            )
         issued = await local.create_browser_session(principal)
-        response = _redirect("/oauth/authorize", request_id)
-        set_browser_session(response, issued.token, issued.csrf_token, issued.session.expires_at)
+        response = (
+            _json(200, {"status": "authenticated", "request_id": str(request_id)})
+            if as_json
+            else _redirect("/oauth/authorize", request_id)
+        )
+        set_browser_session(
+            response,
+            issued.token,
+            issued.csrf_token,
+            issued.session.expires_at,
+            same_site=browser_cookie_same_site(request),
+        )
         return response
+    except LocalCsrfError:
+        if as_json:
+            return _json_error(403, "invalid_origin", _ERRORS["invalid"])
     except (BrowserFormError, LocalAuthError, ValueError):
-        if request_id is not None:
-            return _redirect("/auth/login", request_id, error="verification")
-        return HTMLResponse("Email verification failed; request a new link", status_code=400, headers=browser_headers())
+        if as_json:
+            return _json_error(400, "verification", _ERRORS["verification"])
+    if request_id is not None:
+        return _redirect("/auth/login", request_id, error="verification")
+    return HTMLResponse("Email verification failed; request a new link", status_code=400, headers=browser_headers())
 
 
 @router.get("/auth/recover/confirm", response_class=HTMLResponse)
@@ -636,33 +830,60 @@ async def recovery_confirmation_submit(
     local: LocalAuthService = Depends(get_local_auth_service),
     consumers: ConsumerOAuthService = Depends(get_consumer_oauth_service),
 ) -> Response:
+    as_json = json_requested(request)
     request_id: uuid.UUID | None = None
     try:
         values = await _form(request, allowed={"request_id", "token", "password"})
-        local.require_exact_origin(request.headers.get("origin"))
+        if as_json:
+            local.require_aila_origin(request.headers.get("origin"))
+        else:
+            local.require_exact_origin(request.headers.get("origin"))
         request_id = _request_id(_required(values, "request_id"))
         await _valid_request(consumers, request_id)
         principal = await local.complete_recovery(
             token=_required(values, "token"), password=_required(values, "password"), source_key=_source_key(request)
         )
         if not local.settings.local_auth_enabled:
-            return _redirect("/auth/login", request_id, notice="recovered")
+            return (
+                _json(200, {"status": "recovered", "request_id": str(request_id)})
+                if as_json
+                else _redirect("/auth/login", request_id, notice="recovered")
+            )
         issued = await local.create_browser_session(principal)
-        response = _redirect("/oauth/authorize", request_id)
-        set_browser_session(response, issued.token, issued.csrf_token, issued.session.expires_at)
+        response = (
+            _json(200, {"status": "authenticated", "request_id": str(request_id)})
+            if as_json
+            else _redirect("/oauth/authorize", request_id)
+        )
+        set_browser_session(
+            response,
+            issued.token,
+            issued.csrf_token,
+            issued.session.expires_at,
+            same_site=browser_cookie_same_site(request),
+        )
         return response
+    except LocalCsrfError:
+        if as_json:
+            return _json_error(403, "invalid_origin", _ERRORS["invalid"])
     except (BrowserFormError, LocalAuthError, ValueError):
-        if request_id is not None:
-            return _redirect("/auth/recover", request_id, error="recovery")
-        return HTMLResponse("Password recovery failed; request a new link", status_code=400, headers=browser_headers())
+        if as_json:
+            return _json_error(400, "recovery", _ERRORS["recovery"])
+    if request_id is not None:
+        return _redirect("/auth/recover", request_id, error="recovery")
+    return HTMLResponse("Password recovery failed; request a new link", status_code=400, headers=browser_headers())
 
 
 @router.post("/auth/logout")
 async def logout(request: Request, local: LocalAuthService = Depends(get_local_auth_service)) -> Response:
+    as_json = json_requested(request)
     try:
         values = await _form(request, allowed={"request_id", "csrf_token"})
         request_id = _request_id(_required(values, "request_id"))
-        local.require_exact_origin(request.headers.get("origin"))
+        if as_json:
+            local.require_aila_origin(request.headers.get("origin"))
+        else:
+            local.require_exact_origin(request.headers.get("origin"))
         session = await require_local_session(request, local)
         supplied = _required(values, "csrf_token")
         expected = request.cookies.get(BROWSER_CSRF_COOKIE_NAME, "")
@@ -671,11 +892,20 @@ async def logout(request: Request, local: LocalAuthService = Depends(get_local_a
         token = request.cookies.get(BROWSER_SESSION_COOKIE_NAME)
         if token is not None:
             await local.revoke_browser_session(token)
-        response = _redirect("/auth/login", request_id)
-        clear_browser_session(response)
+        response = (
+            _json(200, {"status": "signed_out", "request_id": str(request_id)})
+            if as_json
+            else _redirect("/auth/login", request_id)
+        )
+        clear_browser_session(response, same_site=browser_cookie_same_site(request))
         return response
+    except LocalCsrfError:
+        if as_json:
+            return _json_error(403, "invalid_origin", _ERRORS["invalid"])
     except (BrowserFormError, LocalAuthError):
-        return HTMLResponse("Invalid logout request", status_code=400, headers=browser_headers())
+        if as_json:
+            return _json_error(400, "invalid", _ERRORS["invalid"])
+    return HTMLResponse("Invalid logout request", status_code=400, headers=browser_headers())
 
 
 class BrowserQueryRedactingMiddleware:
