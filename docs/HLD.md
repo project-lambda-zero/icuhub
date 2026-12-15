@@ -561,7 +561,7 @@ Common headers:
 
 | Header | Required | Purpose |
 |---|---|---|
-| `Authorization: Bearer <jwt>` (or mTLS) | yes | Caller identity; tenant claim `icuhub_tenant` |
+| `Authorization: Bearer <jwt>` (or mTLS) | yes except anonymous static connector discovery and platform probes | Caller identity; tenant claim `icuhub_tenant` |
 | `X-Correlation-Id` | yes for operations | Consumer correlation (for example AILA investigation ID) |
 | `Idempotency-Key` | yes for write/destructive | Dedup of retries |
 | `X-ICUHUB-Mode: replay` | no | Replay/simulation mode |
@@ -571,7 +571,8 @@ Endpoints:
 
 | Method | Path | Purpose | Roles / callers |
 |---|---|---|---|
-| GET | `/v1/connectors` | Registered connector kinds, capabilities, operations | any authenticated |
+| GET | `/v1/connectors` | Registered connector kinds, capabilities, operations | anonymous static metadata |
+| GET | `/v1/connectors/{kind}/manifest` | Generated configuration and operation manifest | anonymous static metadata |
 | GET | `/v1/connections` | Tenant connections (no secrets) | service, admin, viewer |
 | POST | `/v1/connections` | Create connection | admin |
 | PATCH | `/v1/connections/{id}` | Update connection | admin |

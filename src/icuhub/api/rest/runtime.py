@@ -45,7 +45,7 @@ _MAX_REPORT_BYTES = 64 * 1024 * 1024
 
 
 @router.get("/connectors")
-async def catalog(caller: Caller = Depends(require_scopes("connections:read"))) -> list[dict[str, Any]]:
+async def catalog() -> list[dict[str, Any]]:
     return [
         {
             "kind": cls.kind,
@@ -61,9 +61,7 @@ async def catalog(caller: Caller = Depends(require_scopes("connections:read"))) 
 
 
 @router.get("/connectors/{kind}/manifest")
-async def connector_manifest(
-    kind: str, caller: Caller = Depends(require_scopes("connections:read"))
-) -> dict[str, Any]:
+async def connector_manifest(kind: str) -> dict[str, Any]:
     cls = connector_registry().get(kind)
     if cls is None:
         raise ProblemError(404, "not-found", "Not found", "unknown connector kind")

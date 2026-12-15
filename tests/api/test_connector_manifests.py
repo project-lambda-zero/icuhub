@@ -3,23 +3,31 @@
 from __future__ import annotations
 
 import json
-import uuid
 from typing import Any
 
 from icuhub.api.app import create_app
-from icuhub.api.auth import current_caller
 from icuhub.connectors import CONNECTORS
 from icuhub.core.connections import secret_fields
-from tests.core.helpers import caller_for
+
+
+def test_catalog_is_anonymously_readable(asgi: Any) -> None:
+    status, headers, body = asgi(create_app())("GET", "/v1/connectors")
+
+    assert status == 200, body
+    assert headers["content-type"] == "application/json"
+    catalog = json.loads(body)
+    assert [row["kind"] for row in catalog] == sorted(CONNECTORS)
+    assert all(
+        set(row) == {"kind", "capabilities", "streams", "operations", "actions", "importers", "webhooks"}
+        for row in catalog
+    )
 
 
 def test_manifests_describe_personal_enrollment_for_every_connector(asgi: Any) -> None:
-    app = create_app()
-    app.dependency_overrides[current_caller] = lambda: caller_for(uuid.uuid4())
-    call = asgi(app)
+    call = asgi(create_app())
 
     for kind, cls in sorted(CONNECTORS.items()):
-        status, headers, body = call("GET", f"/v1/connectors/{kind}/manifest", {"authorization": "Bearer unused"})
+        status, headers, body = call("GET", f"/v1/connectors/{kind}/manifest")
         assert status == 200, body
         assert headers["content-type"] == "application/json"
         manifest = json.loads(body)
@@ -36,11 +44,7 @@ def test_manifests_describe_personal_enrollment_for_every_connector(asgi: Any) -
 
 
 def test_unknown_connector_manifest_is_not_found(asgi: Any) -> None:
-    app = create_app()
-    caller = caller_for(uuid.uuid4())
-    app.dependency_overrides[current_caller] = lambda: caller
-
-    status, headers, body = asgi(app)("GET", "/v1/connectors/not-a-kind/manifest", {"authorization": "Bearer unused"})
+    status, headers, body = asgi(create_app())("GET", "/v1/connectors/not-a-kind/manifest")
 
     assert status == 404
     assert headers["content-type"] == "application/problem+json"

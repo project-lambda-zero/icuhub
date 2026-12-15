@@ -117,7 +117,9 @@ request, but no `id_token` is returned. Inbound user OIDC and this consumer toke
 
 `GET /v1/connectors` retains the summary catalog. `GET /v1/connectors/{kind}/manifest` returns the complete generated
 manifest, including configuration schemas, write-only secret fields, auth modes, streams, operations, actions, and any
-`enrollment.oauth` metadata. Render connection forms from this manifest rather than duplicating connector schemas.
+`enrollment.oauth` metadata. These two static GET routes are anonymously readable and contain no personal connections,
+credentials, tokens, or tenant data. Render connection forms from this manifest rather than duplicating connector schemas.
+Every personal connection, credential, mutation, token, and execution route below remains authenticated and authorized.
 
 | Operation | Route and required input |
 |---|---|
@@ -168,10 +170,11 @@ quarantined connections fail closed. Service accounts and unbootstrapped users c
    disable timestamp. It is not a client-self-service or delegated-token operation.
 
 Every accepted consumer REST or MCP request atomically marks the token JTI consumed. Replay, expiry, revocation, or wrong
-audience fails. Both REST and MCP enforce scopes. Consumer REST uses `connections:read` for connector catalogs,
-manifests, connection reads, and health; `operations:execute` for named read operations and bounded source archives;
-`actions:execute` for action submission/status; and explicitly granted `connections:manage` for connection mutation,
-secret rotation, and vendor OAuth enrollment/revocation. A read-only token cannot mutate connections or execute actions.
+audience fails. Both REST and MCP enforce scopes. The static connector summary and manifest GETs are anonymous; consumer
+REST uses `connections:read` for connection reads and health, `operations:execute` for named read operations and bounded
+source archives; `actions:execute` for action submission/status; and explicitly granted `connections:manage` for connection
+mutation, secret rotation, and vendor OAuth enrollment/revocation. A read-only token cannot mutate connections or execute
+actions.
 Direct-only routes reject every delegated consumer token regardless of scope: approvals, findings, sync/report
 submission, policy/ticket-route administration, audit verification, and user/client emergency administration remain
 direct-human or appropriately roled service operations. `icuhub-api` is for REST and `icuhub-mcp` is for MCP; locally

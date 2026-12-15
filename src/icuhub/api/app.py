@@ -101,7 +101,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="icuhub",
-        version="0.1.0",
+        version="0.0.3",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,

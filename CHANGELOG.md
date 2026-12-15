@@ -90,6 +90,13 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Archer action planning permits only declared authentication and read-only POST endpoints, and cached clients no longer retain the planning facade into apply.
 - One-shot test scenarios dispose per-loop database pools before loop shutdown, preventing connection exhaustion across the offline suite.
 
+## [0.0.3] - 2026-12-15 -- anonymous static connector discovery
+
+### Changed
+
+- Static `GET /v1/connectors` and `GET /v1/connectors/{kind}/manifest` requests are anonymously readable so AILA can render the live connector catalog and manifest-driven forms before account linking or reauthorization.
+- Personal connections, credentials, secrets, mutations, tokens, vendor enrollment, and operation execution remain authenticated and authorized; anonymous discovery exposes only generated static connector metadata.
+
 ## [0.0.2] - 2026-12-15 -- AILA-rendered local account and consent
 
 ### Added
