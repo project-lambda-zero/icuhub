@@ -90,6 +90,15 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Archer action planning permits only declared authentication and read-only POST endpoints, and cached clients no longer retain the planning facade into apply.
 - One-shot test scenarios dispose per-loop database pools before loop shutdown, preventing connection exhaustion across the offline suite.
 
+## [0.0.4] - 2026-12-15 -- loopback testbed and private-CA browser transport
+
+### Changed
+
+- Local account, enterprise browser OIDC endpoint, consumer OAuth issuer, and consumer callback validation now accepts explicit loopback HTTP URLs for testbeds. Non-loopback HTTP URLs remain rejected.
+- Negotiated AILA JSON on same-host loopback HTTP across different ports uses `SameSite=Lax` cookies without `Secure`; the non-Secure names omit the Secure-only `__Host-` prefix. Exact-origin credentialed CORS and Origin/CSRF checks are unchanged. Hosted HTML remains `SameSite=Lax`, and same-host HTTPS across ports now uses Lax with `Secure`.
+- Cross-site HTTPS AILA JSON retains `SameSite=None; Secure`. Cross-site HTTP browser flows fail with an actionable HTTPS or same-origin/same-site reverse-proxy requirement instead of emitting cookies browsers reject.
+- Enterprise OIDC JWKS and token clients honor `SSL_CERT_FILE` and `SSL_CERT_DIR` for private-CA HTTPS while proxy environment use remains disabled. Certificate verification remains enabled.
+
 ## [0.0.3] - 2026-12-15 -- anonymous static connector discovery
 
 ### Changed

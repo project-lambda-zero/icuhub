@@ -55,6 +55,7 @@ __all__ = [
     "LocalPasswordRejectedError",
     "LocalPrincipal",
     "PasswordBreachChecker",
+    "browser_cookie_name",
     "browser_session_cookie",
     "clear_browser_session_cookie",
     "normalize_email",
@@ -404,22 +405,40 @@ def _browser_session(row: store.LocalBrowserSessionRow) -> LocalBrowserSession:
     )
 
 
+def browser_cookie_name(name: str, *, secure: bool) -> str:
+    """Drop the Secure-only __Host- prefix only for explicit non-Secure loopback cookies."""
+    if not secure and name.startswith("__Host-"):
+        return name.removeprefix("__Host-")
+    return name
+
+
+def _validate_cookie_security(same_site: Literal["Lax", "None"], secure: bool) -> None:
+    if same_site == "None" and not secure:
+        raise ValueError("SameSite=None cookies require Secure; use HTTPS or a same-site connection")
+
+
 def browser_session_cookie(
-    token: str, expires_at: datetime, *, same_site: Literal["Lax", "None"] = "Lax"
+    token: str, expires_at: datetime, *, same_site: Literal["Lax", "None"] = "Lax", secure: bool = True
 ) -> str:
-    """Serialize the local browser cookie with the deployment's SameSite policy."""
+    """Serialize the local browser cookie with the deployment's SameSite and Secure policy."""
     _capability_hash("browser-session", token)
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         raise ValueError("invalid browser session token")
+    _validate_cookie_security(same_site, secure)
     expires = format_datetime(expires_at.astimezone(UTC), usegmt=True)
+    name = browser_cookie_name(BROWSER_SESSION_COOKIE_NAME, secure=secure)
+    secure_attribute = "; Secure" if secure else ""
     return (
-        f"{BROWSER_SESSION_COOKIE_NAME}={token}; Path=/; Secure; HttpOnly; SameSite={same_site}; Expires={expires}"
+        f"{name}={token}; Path=/{secure_attribute}; HttpOnly; SameSite={same_site}; Expires={expires}"
     )
 
 
-def clear_browser_session_cookie(*, same_site: Literal["Lax", "None"] = "Lax") -> str:
+def clear_browser_session_cookie(*, same_site: Literal["Lax", "None"] = "Lax", secure: bool = True) -> str:
+    _validate_cookie_security(same_site, secure)
+    name = browser_cookie_name(BROWSER_SESSION_COOKIE_NAME, secure=secure)
+    secure_attribute = "; Secure" if secure else ""
     return (
-        f"{BROWSER_SESSION_COOKIE_NAME}=; Path=/; Secure; HttpOnly; SameSite={same_site}; "
+        f"{name}=; Path=/{secure_attribute}; HttpOnly; SameSite={same_site}; "
         "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"
     )
 

@@ -8,6 +8,7 @@ import json
 import re
 import secrets
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -34,16 +35,20 @@ from icuhub.core.local_auth import (
     LocalAuthThrottledError,
     LocalBrowserSession,
     LocalCsrfError,
+    browser_cookie_name,
     browser_session_cookie,
     clear_browser_session_cookie,
 )
+from icuhub.kit._urls import is_loopback_host
 from icuhub.settings import get_settings
 
 __all__ = [
     "BROWSER_CSRF_COOKIE_NAME",
     "ENTERPRISE_BROWSER_COOKIE_NAME",
+    "BrowserCookieConfigurationError",
+    "BrowserCookiePolicy",
+    "browser_cookie_policy",
     "browser_headers",
-    "browser_cookie_same_site",
     "close_local_auth_service",
     "get_local_auth_service",
     "json_requested",
@@ -158,20 +163,39 @@ def local_auth_capabilities(request_id: uuid.UUID) -> dict[str, Any]:
     }
 
 
-def browser_cookie_same_site(request: Request) -> Literal["Lax", "None"]:
-    """Only negotiated cross-origin AILA JSON responses require SameSite=None."""
-    if not json_requested(request):
-        return "Lax"
+class BrowserCookieConfigurationError(RuntimeError):
+    """The configured browser transport cannot emit a cookie browsers will accept."""
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserCookiePolicy:
+    same_site: Literal["Lax", "None"]
+    secure: bool
+
+    def name(self, name: str) -> str:
+        return browser_cookie_name(name, secure=self.secure)
+
+
+def browser_cookie_policy(request: Request) -> BrowserCookiePolicy:
+    """Select browser-accepted attributes for hosted HTML or negotiated AILA JSON."""
     settings = get_settings()
-    if settings.aila_origin is None:
-        return "Lax"
     base = settings.public_base_url or settings.consumer_oauth_issuer or settings.oidc_browser_redirect_uri
-    if base:
-        parsed = urlsplit(base)
-        hub_origin = f"{parsed.scheme}://{parsed.netloc}"
-        if hmac.compare_digest(settings.aila_origin, hub_origin):
-            return "Lax"
-    return "None"
+    hub = urlsplit(base) if base else None
+    secure = hub is None or hub.scheme != "http"
+    if not json_requested(request) or settings.aila_origin is None:
+        return BrowserCookiePolicy("Lax", secure)
+    if hub is not None:
+        aila = urlsplit(settings.aila_origin)
+        same_site = aila.scheme == hub.scheme and aila.hostname == hub.hostname
+        if hub.scheme == "http":
+            if same_site and is_loopback_host(hub.hostname or ""):
+                return BrowserCookiePolicy("Lax", False)
+            raise BrowserCookieConfigurationError(
+                "cross-site HTTP AILA browser flows require HTTPS or a same-origin/same-site reverse proxy"
+            )
+        if same_site:
+            return BrowserCookiePolicy("Lax", True)
+    return BrowserCookiePolicy("None", True)
 
 
 def _json(status: int, payload: dict[str, Any]) -> JSONResponse:
@@ -215,10 +239,11 @@ def local_caller(session: LocalBrowserSession) -> Caller:
 async def optional_local_session(
     request: Request, service: LocalAuthService, *, require_csrf: bool = False
 ) -> LocalBrowserSession | None:
-    token = request.cookies.get(BROWSER_SESSION_COOKIE_NAME)
+    policy = browser_cookie_policy(request)
+    token = request.cookies.get(policy.name(BROWSER_SESSION_COOKIE_NAME))
     if token is None:
         return None
-    csrf = request.cookies.get(BROWSER_CSRF_COOKIE_NAME)
+    csrf = request.cookies.get(policy.name(BROWSER_CSRF_COOKIE_NAME))
     try:
         return await service.authenticate_browser_session(token, csrf_token=csrf, require_csrf=require_csrf)
     except (LocalAuthError, AuthenticationError):
@@ -248,18 +273,26 @@ def _cookie(
     name: str,
     value: str,
     *,
+    policy: BrowserCookiePolicy,
     expires_at: datetime | None = None,
-    same_site: Literal["Lax", "None"] = "Lax",
 ) -> str:
-    parts = [f"{name}={value}", "Path=/", "Secure", "HttpOnly", f"SameSite={same_site}"]
+    if policy.same_site == "None" and not policy.secure:
+        raise BrowserCookieConfigurationError("SameSite=None cookies require Secure; use HTTPS or same-site HTTP")
+    parts = [f"{policy.name(name)}={value}", "Path=/"]
+    if policy.secure:
+        parts.append("Secure")
+    parts.extend(("HttpOnly", f"SameSite={policy.same_site}"))
     if expires_at is not None:
         parts.append(f"Expires={expires_at.astimezone(UTC).strftime('%a, %d %b %Y %H:%M:%S GMT')}")
     return "; ".join(parts)
 
 
-def _clear_cookie(name: str, *, same_site: Literal["Lax", "None"] = "Lax") -> str:
+def _clear_cookie(name: str, *, policy: BrowserCookiePolicy) -> str:
+    if policy.same_site == "None" and not policy.secure:
+        raise BrowserCookieConfigurationError("SameSite=None cookies require Secure; use HTTPS or same-site HTTP")
+    secure_attribute = "; Secure" if policy.secure else ""
     return (
-        f"{name}=; Path=/; Secure; HttpOnly; SameSite={same_site}; "
+        f"{policy.name(name)}=; Path=/{secure_attribute}; HttpOnly; SameSite={policy.same_site}; "
         "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"
     )
 
@@ -270,17 +303,22 @@ def set_browser_session(
     csrf_token: str,
     expires_at: datetime,
     *,
-    same_site: Literal["Lax", "None"] = "Lax",
+    policy: BrowserCookiePolicy,
 ) -> None:
-    response.headers.append("Set-Cookie", browser_session_cookie(token, expires_at, same_site=same_site))
     response.headers.append(
-        "Set-Cookie", _cookie(BROWSER_CSRF_COOKIE_NAME, csrf_token, expires_at=expires_at, same_site=same_site)
+        "Set-Cookie",
+        browser_session_cookie(token, expires_at, same_site=policy.same_site, secure=policy.secure),
+    )
+    response.headers.append(
+        "Set-Cookie", _cookie(BROWSER_CSRF_COOKIE_NAME, csrf_token, expires_at=expires_at, policy=policy)
     )
 
 
-def clear_browser_session(response: Response, *, same_site: Literal["Lax", "None"] = "Lax") -> None:
-    response.headers.append("Set-Cookie", clear_browser_session_cookie(same_site=same_site))
-    response.headers.append("Set-Cookie", _clear_cookie(BROWSER_CSRF_COOKIE_NAME, same_site=same_site))
+def clear_browser_session(response: Response, *, policy: BrowserCookiePolicy) -> None:
+    response.headers.append(
+        "Set-Cookie", clear_browser_session_cookie(same_site=policy.same_site, secure=policy.secure)
+    )
+    response.headers.append("Set-Cookie", _clear_cookie(BROWSER_CSRF_COOKIE_NAME, policy=policy))
 
 
 def _source_key(request: Request) -> str:
@@ -375,7 +413,7 @@ def _check_origin_and_csrf(
     else:
         service.require_exact_origin(request.headers.get("origin"))
     supplied = _required(values, "form_csrf")
-    expected = request.cookies.get(_FORM_CSRF_COOKIE_NAME, "")
+    expected = request.cookies.get(browser_cookie_policy(request).name(_FORM_CSRF_COOKIE_NAME), "")
     if not _CAPABILITIES.fullmatch(supplied) or not hmac.compare_digest(supplied, expected):
         raise BrowserFormError("browser form CSRF validation failed")
 
@@ -444,7 +482,9 @@ def _form_page(request: Request, **kwargs: Any) -> HTMLResponse:
     hidden = dict(kwargs.pop("hidden"))
     hidden["form_csrf"] = csrf
     response = _page(request=request, hidden=hidden, **kwargs)
-    response.headers.append("Set-Cookie", _cookie(_FORM_CSRF_COOKIE_NAME, csrf, same_site="Lax"))
+    response.headers.append(
+        "Set-Cookie", _cookie(_FORM_CSRF_COOKIE_NAME, csrf, policy=browser_cookie_policy(request))
+    )
     return response
 
 
@@ -481,7 +521,7 @@ async def login_page(
             )
             response.headers.append(
                 "Set-Cookie",
-                _cookie(_FORM_CSRF_COOKIE_NAME, csrf, same_site=browser_cookie_same_site(request)),
+                _cookie(_FORM_CSRF_COOKIE_NAME, csrf, policy=browser_cookie_policy(request)),
             )
             return response
         links: list[tuple[str, str]] = []
@@ -532,7 +572,7 @@ async def login_submit(
         principal = await local.login(
             email=_required(values, "email"), password=_required(values, "password"), source_key=_source_key(request)
         )
-        old_token = request.cookies.get(BROWSER_SESSION_COOKIE_NAME)
+        old_token = request.cookies.get(browser_cookie_policy(request).name(BROWSER_SESSION_COOKIE_NAME))
         issued = await local.create_browser_session(principal)
         if old_token is not None:
             await local.revoke_browser_session(old_token)
@@ -546,7 +586,7 @@ async def login_submit(
             issued.token,
             issued.csrf_token,
             issued.session.expires_at,
-            same_site=browser_cookie_same_site(request),
+            policy=browser_cookie_policy(request),
         )
         return response
     except LocalCsrfError:
@@ -803,7 +843,7 @@ async def verification_submit(
             issued.token,
             issued.csrf_token,
             issued.session.expires_at,
-            same_site=browser_cookie_same_site(request),
+            policy=browser_cookie_policy(request),
         )
         return response
     except LocalCsrfError:
@@ -860,7 +900,7 @@ async def recovery_confirmation_submit(
             issued.token,
             issued.csrf_token,
             issued.session.expires_at,
-            same_site=browser_cookie_same_site(request),
+            policy=browser_cookie_policy(request),
         )
         return response
     except LocalCsrfError:
@@ -886,10 +926,11 @@ async def logout(request: Request, local: LocalAuthService = Depends(get_local_a
             local.require_exact_origin(request.headers.get("origin"))
         session = await require_local_session(request, local)
         supplied = _required(values, "csrf_token")
-        expected = request.cookies.get(BROWSER_CSRF_COOKIE_NAME, "")
+        policy = browser_cookie_policy(request)
+        expected = request.cookies.get(policy.name(BROWSER_CSRF_COOKIE_NAME), "")
         if not hmac.compare_digest(supplied, expected) or not session.csrf_matches(supplied):
             raise BrowserFormError("CSRF validation failed")
-        token = request.cookies.get(BROWSER_SESSION_COOKIE_NAME)
+        token = request.cookies.get(policy.name(BROWSER_SESSION_COOKIE_NAME))
         if token is not None:
             await local.revoke_browser_session(token)
         response = (
@@ -897,7 +938,7 @@ async def logout(request: Request, local: LocalAuthService = Depends(get_local_a
             if as_json
             else _redirect("/auth/login", request_id)
         )
-        clear_browser_session(response, same_site=browser_cookie_same_site(request))
+        clear_browser_session(response, policy=policy)
         return response
     except LocalCsrfError:
         if as_json:

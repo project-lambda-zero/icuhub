@@ -34,8 +34,19 @@ from icuhub.api.consumer_auth import current_consumer_api, get_consumer_oauth_se
 from icuhub.api.problems import install_problem_handlers
 from icuhub.api.rest.users import router as users_router
 from icuhub.core.auth_types import Caller
-from icuhub.core.consumer_oauth import ConsumerAuthorizationParameters, ConsumerIdentity, ConsumerOAuthService
-from icuhub.core.consumer_tokens import ConsumerOAuthConfig, ConsumerTokenValidationError, digest_secret, pkce_challenge
+from icuhub.core.consumer_oauth import (
+    ConsumerAuthorizationParameters,
+    ConsumerIdentity,
+    ConsumerOAuthError,
+    ConsumerOAuthService,
+)
+from icuhub.core.consumer_tokens import (
+    ConsumerOAuthConfig,
+    ConsumerOAuthConfigurationError,
+    ConsumerTokenValidationError,
+    digest_secret,
+    pkce_challenge,
+)
 from icuhub.core.local_auth import (
     LocalAuthenticationError,
     LocalBrowserSession,
@@ -88,6 +99,22 @@ def _basic(client_id: str = CLIENT_ID, secret: str = CLIENT_SECRET) -> str:
 
 def _form(values: dict[str, Any]) -> bytes:
     return urlencode(values, doseq=True).encode()
+
+
+def test_loopback_http_consumer_issuer_and_redirect_are_explicitly_allowed(tmp_path: Path) -> None:
+    config = ConsumerOAuthConfig(
+        issuer="http://localhost:8080/",
+        signing_key_file=tmp_path / "consumer-private.pem",
+    )
+    assert config.issuer == "http://localhost:8080"
+    consumer_core._validate_redirect_uri("http://localhost:3000/me/integrations/icuhub/callback")
+    with pytest.raises(ConsumerOAuthConfigurationError, match="HTTPS URL or loopback HTTP URL"):
+        ConsumerOAuthConfig(
+            issuer="http://icuhub.example.test",
+            signing_key_file=tmp_path / "consumer-private.pem",
+        )
+    with pytest.raises(ConsumerOAuthError, match="invalid redirect URI"):
+        consumer_core._validate_redirect_uri("http://aila.example.test/callback")
 
 
 def _post_form(call: Any, path: str, values: dict[str, Any], *, auth: str | None = None):

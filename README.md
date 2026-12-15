@@ -70,10 +70,25 @@ must equal that mapped tenant.
 | `ICUHUB_AILA_ORIGIN` | Exact AILA scheme, host, and optional port, with no path, query, fragment, or credentials |
 
 Plain HTTP AILA origins are accepted only for loopback development. If the AILA origin is set, CORS permits only that
-origin, with CORS credentials disabled, for GET/POST/PUT/PATCH/DELETE/OPTIONS and the explicit Authorization,
+origin, with CORS credentials enabled, for GET/POST/PUT/PATCH/DELETE/OPTIONS and the explicit Authorization,
 content, idempotency, correlation, MCP, and replay headers used by the API. The Authorization header remains available
 for bearer tokens. Binary download metadata headers are exposed to that origin. All API responses are `no-store`.
-Permit API network egress to the actual JWKS host, which can differ from the issuer host.
+
+For negotiated AILA JSON account and consent flows, cross-site HTTPS responses use `SameSite=None; Secure` session,
+CSRF, and form cookies. Same-host origins remain same-site across different ports: HTTPS uses `SameSite=Lax; Secure`,
+while explicit loopback HTTP uses `SameSite=Lax` without `Secure`. The loopback names omit the Secure-only `__Host-`
+prefix so browsers can accept them; hosted HTML always remains Lax. Cross-site HTTP cannot carry the required
+`SameSite=None; Secure` cookies and is rejected with a requirement to use HTTPS or a same-origin/same-site reverse
+proxy. Exact-origin CORS and POST Origin/CSRF validation remain mandatory in every mode. Use the same loopback hostname
+on both sides; for example, `http://localhost:3000` and `http://localhost:8080`, not a mixture of `localhost` and
+`127.0.0.1`.
+
+Permit API network egress to the actual JWKS host, which can differ from the issuer host. For private-CA HTTPS, install
+the authenticated root in the operating system/browser trust store used for browser-direct calls and configure every
+Python API/worker HTTP client with a readable CA bundle through `SSL_CERT_FILE` (or a hashed directory through
+`SSL_CERT_DIR`). Terminate server HTTPS with a certificate whose SAN matches the configured host. The bundle replaces
+the default CA set for clients that use it, so include every required root. Never disable certificate or hostname
+verification to make a private CA work.
 
 On a user's first verified OIDC request, `GET /v1/me` reports `bootstrap_required=true`. Create the mapped user with
 `POST /v1/users/bootstrap` and JSON `{"display_name":"..."}`. Bootstrap creates a personal tenant and roles `user`
@@ -90,7 +105,7 @@ settings are JSON arrays, not comma-separated strings.
 | Environment variable | Default or constraint |
 |---|---|
 | `ICUHUB_CONSUMER_OAUTH_ENABLED` | `false`; when true, provision or rotate the configured client during API startup |
-| `ICUHUB_CONSUMER_OAUTH_ISSUER` | Required absolute HTTPS issuer for locally signed consumer tokens |
+| `ICUHUB_CONSUMER_OAUTH_ISSUER` | Required absolute HTTPS issuer, or explicit loopback HTTP issuer for testbeds, for locally signed consumer tokens |
 | `ICUHUB_CONSUMER_OAUTH_SIGNING_KEY_FILE` | Required private JWK/PEM key file; RSA uses RS256, P-256 EC uses ES256 |
 | `ICUHUB_CONSUMER_OAUTH_TOKEN_TTL_SECONDS` | `300`; allowed range 1..300 seconds |
 | `ICUHUB_CONSUMER_OAUTH_GRANT_TTL_SECONDS` | `2592000` (30 days); minimum 300 seconds and at least the token TTL |
@@ -99,7 +114,7 @@ settings are JSON arrays, not comma-separated strings.
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_ID` | AILA client ID matching `[A-Za-z0-9][A-Za-z0-9._-]{0,99}` |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_DISPLAY_NAME` | Consent-screen name, 1..200 characters |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_SECRET_FILE` | Mounted secret file; trimmed content is 32..512 characters and only its SHA-256 digest is stored |
-| `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS` | JSON array of 1..16 unique HTTPS URIs; authorization requires an exact string match |
+| `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS` | JSON array of 1..16 unique HTTPS URIs, with loopback HTTP permitted for testbeds; authorization requires an exact string match |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_SCOPES` | Nonempty JSON scope array; use `["connections:read","actions:execute"]` for AILA MCP |
 
 Keep the signing key and client secret in mounted files, not a ConfigMap. Use the same signing key on every API replica.

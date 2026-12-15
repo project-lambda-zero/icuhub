@@ -21,6 +21,7 @@ from icuhub.api.auth import current_caller
 from icuhub.api.browser import (
     BROWSER_CSRF_COOKIE_NAME,
     ENTERPRISE_BROWSER_COOKIE_NAME,
+    browser_cookie_policy,
     browser_headers,
     get_local_auth_service,
     json_requested,
@@ -444,7 +445,7 @@ def _login_redirect(request_id: uuid.UUID) -> Response:
 
 
 def _local_csrf(request: Request) -> str | None:
-    return request.cookies.get(BROWSER_CSRF_COOKIE_NAME)
+    return request.cookies.get(browser_cookie_policy(request).name(BROWSER_CSRF_COOKIE_NAME))
 
 
 @router.get("/oauth/authorize", response_class=HTMLResponse)
@@ -472,7 +473,7 @@ async def authorize(
                     user_display_name=local_session.principal.display_name,
                 )
                 return _consent_response(consent, csrf_token=_local_csrf(request), as_json=as_json)
-            enterprise_token = request.cookies.get(ENTERPRISE_BROWSER_COOKIE_NAME)
+            enterprise_token = request.cookies.get(browser_cookie_policy(request).name(ENTERPRISE_BROWSER_COOKIE_NAME))
             if enterprise_token is not None:
                 consent = await service.continue_enterprise_authorization(request_id, enterprise_token)
                 return _consent_response(consent, csrf_token=None, as_json=as_json)
@@ -530,7 +531,7 @@ async def authorize_decision(
             if not as_json:
                 local.require_exact_origin(request.headers.get("origin"))
             supplied_csrf = _required(values, "csrf_token")
-            cookie_csrf = request.cookies.get(BROWSER_CSRF_COOKIE_NAME, "")
+            cookie_csrf = request.cookies.get(browser_cookie_policy(request).name(BROWSER_CSRF_COOKIE_NAME), "")
             if not hmac.compare_digest(supplied_csrf, cookie_csrf) or not local_session.csrf_matches(supplied_csrf):
                 raise ConsumerOAuthError("invalid_request", "browser request CSRF validation failed")
             decided = await service.decide_authorization(
@@ -549,7 +550,7 @@ async def authorize_decision(
                 connection_ids=connection_ids,
             )
         else:
-            enterprise_token = request.cookies.get(ENTERPRISE_BROWSER_COOKIE_NAME)
+            enterprise_token = request.cookies.get(browser_cookie_policy(request).name(ENTERPRISE_BROWSER_COOKIE_NAME))
             if enterprise_token is None:
                 raise ConsumerOAuthError("access_denied", "browser authentication is required", status=401)
             if not as_json:

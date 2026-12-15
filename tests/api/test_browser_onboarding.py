@@ -30,6 +30,8 @@ from icuhub.settings import Settings
 
 PUBLIC_ORIGIN = "https://hub.example.test"
 AILA_ORIGIN = "https://aila.example.test"
+LOCAL_PUBLIC_ORIGIN = "http://localhost:8000"
+LOCAL_AILA_ORIGIN = "http://localhost:3000"
 REQUEST_ID = uuid.uuid4()
 PRINCIPAL = LocalPrincipal(
     account_id=uuid.uuid4(),
@@ -150,13 +152,20 @@ def _post(call: Any, path: str, values: dict[str, str], *, origin: str | None = 
     return call("POST", path, headers, urlencode(values).encode())
 
 
-def _post_json(call: Any, path: str, values: dict[str, str], *, origin: str | None = AILA_ORIGIN):
+def _post_json(
+    call: Any,
+    path: str,
+    values: dict[str, str],
+    *,
+    origin: str | None = AILA_ORIGIN,
+    cookie_name: str = "__Host-icuhub_form",
+):
     csrf = values.get("form_csrf")
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if origin is not None:
         headers["Origin"] = origin
     if csrf is not None:
-        headers["Cookie"] = f"__Host-icuhub_form={csrf}"
+        headers["Cookie"] = f"{cookie_name}={csrf}"
     return call("POST", path, headers, json.dumps(values).encode())
 
 
@@ -216,6 +225,7 @@ def test_cross_origin_aila_configuration_keeps_hosted_cookies_lax(
     hosted_csrf = _form_csrf(body)
     assert "SameSite=Lax" in headers["set-cookie"]
     assert "SameSite=None" not in headers["set-cookie"]
+    assert "__Host-icuhub_form=" in headers["set-cookie"] and "Secure" in headers["set-cookie"]
 
     hosted_values = {
         "request_id": str(REQUEST_ID),
@@ -227,6 +237,7 @@ def test_cross_origin_aila_configuration_keeps_hosted_cookies_lax(
     assert status == 303
     assert "SameSite=Lax" in headers["set-cookie"]
     assert "SameSite=None" not in headers["set-cookie"]
+    assert "__Host-icuhub_csrf=" in headers["set-cookie"] and "Secure" in headers["set-cookie"]
 
     status, headers, body = call(
         "GET", f"/auth/login?request_id={REQUEST_ID}", {"Accept": "application/json"}
@@ -237,7 +248,53 @@ def test_cross_origin_aila_configuration_keeps_hosted_cookies_lax(
     json_values = {**hosted_values, "form_csrf": json_csrf}
     status, headers, _ = _post_json(call, "/auth/login", json_values)
     assert status == 200
-    assert "SameSite=None" in headers["set-cookie"]
+    assert "SameSite=None" in headers["set-cookie"] and "Secure" in headers["set-cookie"]
+
+
+def test_http_localhost_hosted_and_json_account_cookies_are_lax_without_secure(
+    monkeypatch: pytest.MonkeyPatch, asgi: Any
+) -> None:
+    call, local, _ = _app(
+        monkeypatch,
+        asgi,
+        public_base_url=LOCAL_PUBLIC_ORIGIN,
+        aila_origin=LOCAL_AILA_ORIGIN,
+    )
+    status, headers, _ = call("GET", f"/auth/login?request_id={REQUEST_ID}")
+    assert status == 200
+    assert "icuhub_form=" in headers["set-cookie"]
+    assert "__Host-" not in headers["set-cookie"] and "Secure" not in headers["set-cookie"]
+    assert "SameSite=Lax" in headers["set-cookie"]
+
+    status, headers, body = call(
+        "GET",
+        f"/auth/login?request_id={REQUEST_ID}",
+        {"Accept": "application/json", "Origin": LOCAL_AILA_ORIGIN},
+    )
+    assert status == 200
+    csrf = _payload(body)["form_csrf"]
+    assert "icuhub_form=" in headers["set-cookie"]
+    assert "__Host-" not in headers["set-cookie"] and "Secure" not in headers["set-cookie"]
+    assert "SameSite=Lax" in headers["set-cookie"] and "SameSite=None" not in headers["set-cookie"]
+
+    values = {
+        "request_id": str(REQUEST_ID),
+        "email": PRINCIPAL.email,
+        "password": "secret",
+        "form_csrf": csrf,
+    }
+    status, headers, body = _post_json(
+        call,
+        "/auth/login",
+        values,
+        origin=LOCAL_AILA_ORIGIN,
+        cookie_name="icuhub_form",
+    )
+    assert status == 200, body
+    assert "icuhub_csrf=" in headers["set-cookie"]
+    assert "__Host-" not in headers["set-cookie"] and "Secure" not in headers["set-cookie"]
+    assert "SameSite=Lax" in headers["set-cookie"] and "SameSite=None" not in headers["set-cookie"]
+    assert local.sessions == 1
 
 
 def test_signup_passes_request_id_to_resumable_email_without_secret_urls(

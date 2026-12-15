@@ -27,6 +27,7 @@ from icuhub.core.consumer_tokens import (
     pkce_challenge,
     random_protocol_secret,
 )
+from icuhub.kit._urls import is_loopback_host
 from icuhub.kit.errors import PermissionDenied
 from icuhub.settings import get_settings
 from icuhub.storage import consumer as store
@@ -200,7 +201,8 @@ def _validate_redirect_uri(value: str) -> None:
     if (
         len(value) > 2048
         or any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
-        or parsed.scheme != "https"
+        or parsed.scheme not in {"https", "http"}
+        or (parsed.scheme == "http" and not is_loopback_host(parsed.hostname or ""))
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
