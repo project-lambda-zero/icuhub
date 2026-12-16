@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, get_args, get_origin
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from icuhub.core.audit import append as audit_append
@@ -158,16 +158,17 @@ async def create_connection(
     egress_class: str = "vendor_tenant",
     allowed_operations: list[str] | None = None,
 ) -> Connection:
-    """Create a connection and all credentials atomically; ownership comes only from the caller."""
+    """Create a connection, its owner mapping, and all credentials atomically; ownership comes only from the caller."""
     require_scope(caller, "connections:manage")
     if kind not in registry:
         raise ConfigError(f"unknown connector kind {kind!r}")
     cls = registry[kind]
     _reject_secret_injection(cls, config, secrets)
+    owner_user_id = require_personal_owner(caller)
     connection = Connection(
         id=uuid.uuid4(),
         tenant_id=caller.tenant_id,
-        owner_user_id=require_personal_owner(caller),
+        owner_user_id=owner_user_id,
         kind=kind,
         slug=slug,
         display_name=display_name,
@@ -178,6 +179,15 @@ async def create_connection(
     )
     session.add(connection)
     await session.flush()
+    await session.execute(
+        text(
+            """
+            INSERT INTO personal_connection_owner_map (connection_id, owner_user_id)
+            VALUES (:connection_id, :owner_user_id)
+            """
+        ),
+        {"connection_id": connection.id, "owner_user_id": owner_user_id},
+    )
     resolved = await _store_secrets(session, broker, connection, cls, config, secrets)
     cls.config_model.model_validate(resolved)
     connection.config_json = resolved

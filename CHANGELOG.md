@@ -90,6 +90,13 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Archer action planning permits only declared authentication and read-only POST endpoints, and cached clients no longer retain the planning facade into apply.
 - One-shot test scenarios dispose per-loop database pools before loop shutdown, preventing connection exhaustion across the offline suite.
 
+## [0.0.5] - 2026-12-16 -- atomic personal connection ownership and runtime privileges
+
+### Fixed
+
+- Personal connection creation now writes `personal_connection_owner_map` atomically with the connection and rolls back both on failure.
+- Migration `0015_personal_owner_map_runtime_insert` grants `icuhub_app` only the `INSERT` privilege required for owner-map creation; list and delete continue through the connection with foreign-key cascade cleanup.
+
 ## [0.0.4] - 2026-12-15 -- loopback testbed and private-CA browser transport
 
 ### Changed

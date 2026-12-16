@@ -275,7 +275,7 @@ Loopback requires its own exact-host exception and `allow_plain_http_loopback` f
 
 ## Migrate existing installations
 
-Current head is `0012_raw_batch_retention`. Migrations 0006..0012 run in this order:
+Current head is `0015_personal_owner_map_runtime_insert`. Migrations 0006..0015 run in this order:
 
 | Revision | Effect |
 |---|---|
@@ -286,6 +286,12 @@ Current head is `0012_raw_batch_retention`. Migrations 0006..0012 run in this or
 | `0010_vendor_oauth` | Adds owner-bound vendor OAuth attempts and durable token-grant references |
 | `0011_deferred_action_grants` | Adds durable action initiator/grant identity and rechecks current delegated-grant authorization for deferred consumer actions |
 | `0012_raw_batch_retention` | Adds raw-batch expiry indexing, non-secret tombstone metadata/digests, and bounded dependency-safe garbage collection |
+| `0013_local_authentication` | Adds local accounts, single-use email capabilities, browser sessions, and shared throttles |
+| `0014_consumer_browser_onboarding` | Adds pre-authentication consumer requests, bootstrap mode, and enterprise browser transactions |
+| `0015_personal_owner_map_runtime_insert` | Grants the runtime role only the INSERT capability required to create personal connection owner mappings |
+
+Migration 0015 grants no owner-map SELECT, UPDATE, or DELETE capability. Personal list/read/delete paths use the
+`connection` table directly, and deleting a connection cascades to its owner-map row through the existing foreign key.
 
 For a fresh database, stop API/worker rollout and run `python -m icuhub migrate --to head` with `ICUHUB_DATABASE_URL`
 pointing to the migration role. Omitting `--to` also upgrades to head. Migrations 0008..0012 require a superuser or
@@ -346,20 +352,21 @@ For a populated pre-0006 database, do not run the direct-head command before own
    migration role. Any non-NULL reason is a stop condition. Also verify every intended connection has the expected
    `owner_user_id`, and every intended credential has the expected connection/field binding and `aad_version=2`.
    Quarantined rows are invisible to personal execution. There is no automatic reassignment or unquarantine operation.
-6. Finalize through 0012:
+6. Finalize through 0015:
 
    ```bash
    python -m icuhub migrate --to head
    ```
 
-   This applies 0008..0012. Then start the matching API and workers. Configure consumer and vendor OAuth only after
+   This applies 0008..0015. Then start the matching API and workers. Configure consumer and vendor OAuth only after
    their migrations complete.
 
 Rollback is limited. Once any credential reaches AAD v2, downgrade across 0007 raises by design; restore the
 pre-migration backup to redo a populated backfill. Downgrading 0008 does not undo encryption or restore dropped
 service-account OIDC values. Downgrading 0009 or 0010 drops its grants, protocol state, and history without a data
-guard. Downgrading 0011 removes durable action-grant linkage, and downgrading 0012 drops raw-batch tombstones. Later
-downgrades do not make the 0007 rewrap reversible. Downgrading 0006 drops owner maps and can also fail if per-owner
+guard. Downgrading 0011 removes durable action-grant linkage, downgrading 0012 drops raw-batch tombstones, and
+downgrading 0015 revokes runtime owner-map insertion. Later downgrades do not make the 0007 rewrap reversible.
+Downgrading 0006 drops owner maps and can also fail if per-owner
 slugs conflict under the old tenant-wide unique constraint. Prefer a rehearsed backup restore over reverse migration
 for populated production data.
 

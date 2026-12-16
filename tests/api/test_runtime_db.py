@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from authlib.jose import JsonWebKey, jwt
+from sqlalchemy import text
 from starlette.requests import Request
 
 import icuhub.api.auth as auth
@@ -21,8 +22,8 @@ from icuhub.connectors import CONNECTORS
 from icuhub.core.auth_types import Caller
 from icuhub.core.sync import run_import_job
 from icuhub.settings import get_settings
-from icuhub.storage.db import session_scope
-from icuhub.storage.models import ServiceAccount
+from icuhub.storage.db import admin_session, session_scope
+from icuhub.storage.models import EndUser, ServiceAccount, UserIdentity
 from icuhub.workers.main import run_once
 from tests.core.helpers import REGISTRY, finding, make_services, vendor_transport
 
@@ -106,6 +107,7 @@ def api_env(tmp_path: Any, clean_database: None, monkeypatch: Any, asgi: Any) ->
         "tenant_id": tenant_id,
         "user_id": user_id,
         "user_token": user_token,
+        "private_key": private_key,
         "state": state,
         "app": app,
     }
@@ -119,6 +121,70 @@ def _connection_body(kind: str, slug: str) -> dict[str, Any]:
         "config": {"base_url": "http://127.0.0.1:9", "allow_plain_http_loopback": True},
         "secrets": {"api_token": "test-token"},
     }
+
+
+def test_connection_create_list_delete_use_the_committed_owner_map(asgi: Any, api_env: Any) -> None:
+    call = asgi(api_env["app"])
+    user_token = api_env["user_token"]
+    headers, payload = _json(_connection_body("sample_scanner", "owner-map-lifecycle"))
+    status, _, body = call("POST", "/v1/connections", _auth(user_token, **headers), payload)
+    assert status == 201, body
+    connection_id = uuid.UUID(json.loads(body)["id"])
+
+    async def mapped_owners() -> list[uuid.UUID]:
+        async with admin_session() as session:
+            result = await session.execute(
+                text(
+                    "SELECT owner_user_id FROM personal_connection_owner_map "
+                    "WHERE connection_id = :connection_id ORDER BY owner_user_id"
+                ),
+                {"connection_id": connection_id},
+            )
+            return list(result.scalars())
+
+    assert asyncio.run(mapped_owners()) == [api_env["user_id"]]
+    status, _, body = call("GET", "/v1/connections", _auth(user_token))
+    assert status == 200, body
+    assert [row["id"] for row in json.loads(body)] == [str(connection_id)]
+
+    other_user_id = uuid.uuid4()
+    other_subject = "runtime-db-other-owner"
+
+    async def seed_other_owner() -> None:
+        async with session_scope(api_env["tenant_id"]) as session:
+            session.add(
+                EndUser(
+                    id=other_user_id,
+                    tenant_id=api_env["tenant_id"],
+                    display_name="Other Runtime API User",
+                    roles=["user", "operator"],
+                    groups=[],
+                    disabled_at=None,
+                )
+            )
+            session.add(
+                UserIdentity(
+                    id=uuid.uuid4(),
+                    user_id=other_user_id,
+                    oidc_issuer=OIDC_ISSUER,
+                    oidc_subject=other_subject,
+                )
+            )
+
+    asyncio.run(seed_other_owner())
+    other_token = _oidc_token(api_env["private_key"], other_subject)
+    status, _, body = call("GET", "/v1/connections", _auth(other_token))
+    assert status == 200, body
+    assert json.loads(body) == []
+    status, _, body = call("DELETE", f"/v1/connections/{connection_id}", _auth(other_token))
+    assert status == 404, body
+
+    status, _, body = call("DELETE", f"/v1/connections/{connection_id}", _auth(user_token))
+    assert status == 204, body
+    status, _, body = call("GET", "/v1/connections", _auth(user_token))
+    assert status == 200, body
+    assert json.loads(body) == []
+    assert asyncio.run(mapped_owners()) == []
 
 
 def test_connection_action_approval_and_audit(asgi: Any, api_env: Any) -> None:

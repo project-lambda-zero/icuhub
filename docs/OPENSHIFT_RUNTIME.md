@@ -8,7 +8,7 @@ This document describes the minimal production runtime profile for ICUHUB on Ope
 |---|---|---|---|
 | `icuhub-api` | Deployment | `python -m icuhub api --host 0.0.0.0 --port 8080` | HTTP on the `http` port (8080), behind the `icuhub-api` Service and edge-TLS Route. Has `/healthz` probes. Mounts evidence keys and optional consumer-OAuth key/client files. |
 | `icuhub-worker` | Deployment | `python -m icuhub worker --relay` | Leased Postgres workers and the outbox relay in one long-running process. No ports, no Service, no probes. Mounts the Kafka CA bundle. Each maintenance pass deletes at most 500 expired raw ciphertext batches and retains non-secret tombstone metadata/digests. |
-| `icuhub-migrate` | Job | `python -m icuhub migrate --to head` | One-shot upgrade to head (`0012_raw_batch_retention`). Uses a superuser or BYPASSRLS migration role and mounts the OpenBao token because a direct-head migration can cross the 0007 credential rewrap. Populated pre-0006 databases instead use the four sequential optional migration Jobs below. |
+| `icuhub-migrate` | Job | `python -m icuhub migrate --to head` | One-shot upgrade to head (`0015_personal_owner_map_runtime_insert`). Uses a superuser or BYPASSRLS migration role and mounts the OpenBao token because a direct-head migration can cross the 0007 credential rewrap. Populated pre-0006 databases instead use the four sequential optional migration Jobs below. |
 
 The relay is not a CronJob. The worker publishes outbox batches to Kafka from its long-running loop. The profile contains no CronJob.
 
@@ -172,7 +172,7 @@ Replace environment-specific placeholders before apply. Consumer OAuth values mu
 
      Stop after 0007. Using the migration role, verify intended owners, credential connection/field bindings, and
      `aad_version=2`; inspect every connection/credential quarantine reason. Any non-NULL reason is a stop condition.
-     Only after that review succeeds, finalize through 0012:
+     Only after that review succeeds, finalize through 0015:
 
      ```bash
      oc apply -f deploy/openshift/optional/migration/head-finalize-job.yaml
@@ -191,7 +191,7 @@ The static tests in `tests/test_openshift_runtime.py` cannot verify these. Check
   receives rewrap capability; in a staged migration only `icuhub-migrate-rewrap` receives it. Expand, owner-map, and
   finalize must fail closed if asked to use unavailable OpenBao access. A populated 0007 rehearsal proves legacy
   credentials still resolve only with their mapped owner/connection/field binding.
-- The appropriate migration Jobs complete serially and the database reaches revision `0012_raw_batch_retention`. A
+- The appropriate migration Jobs complete serially and the database reaches revision `0015_personal_owner_map_runtime_insert`. A
   legacy migration rehearsal also proves the explicit owner map, quarantine review, and backup restoration; a populated
   AAD v2 backfill is not downgraded across 0007.
 - Worker maintenance expires raw payloads by the database clock, deletes no more than 500 per pass, leaves signed-export
