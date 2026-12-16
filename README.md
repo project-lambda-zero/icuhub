@@ -258,6 +258,19 @@ must separately revoke Atlassian consent when remote revocation is desired. Conn
 perform vendor revocation. If GitLab remote revocation fails, local revocation is not attempted; if a remote side effect
 succeeds and the local transaction fails, no remote compensation is possible.
 
+### Configure Archer saved reports and private DNS
+
+Set `report_ids` in the Archer connection `config` object when an empty ad-hoc `ExecuteSearch` result must fall back to
+a saved report. JSON object keys are decimal level IDs and values are positive saved-report IDs. For example,
+`{"report_ids":{"401":9108}}` uses saved report 9108 for level 401. The fallback preserves the requested page number.
+Without a mapping for the queried level, an empty result stays empty. Escaped XML record payloads are parsed normally;
+a malformed nonempty result fails closed and never triggers the fallback.
+
+Set `private_hosts` in the same configuration object to an array of exact private DNS hostnames, for example
+`{"private_hosts":["archer.internal.example"]}`. Stock `ConnectorRuntime` passes these hosts to the egress policy for
+that connection only. List only approved hosts and keep the corresponding network egress policy narrow. There is no
+`ICUHUB_PRIVATE_HOSTS` environment variable.
+
 ### Private-host egress and rollback limits
 
 Application egress and Kubernetes/OpenShift NetworkPolicy are separate, required layers. Real HTTP transport validates
@@ -267,15 +280,13 @@ on the real network transport. Vendor NetworkPolicies must include token, refres
 API endpoints, not only the API host.
 
 Public globally routable addresses are allowed by application policy. A literal private IP in an approved `base_url`
-gets a host-specific exception. A private on-prem DNS name requires an explicit exact-host
-`EgressPolicy(private_hosts={"host.example"})` in trusted `build_http` wiring. There is no `ICUHUB_PRIVATE_HOSTS`
-environment variable or per-connection `private_hosts` manifest field, and stock `ConnectorRuntime` does not inject that
-policy. Consequently a private DNS name fails closed in the stock runtime; a NetworkPolicy alone cannot authorize it.
-Loopback requires its own exact-host exception and `allow_plain_http_loopback` for plain HTTP development.
+gets a host-specific exception. A private on-prem DNS name fails closed unless its exact hostname is present in the
+connection's `private_hosts` array, where the connector manifest exposes that field. A NetworkPolicy alone cannot
+authorize it. Loopback requires its own exact-host exception and `allow_plain_http_loopback` for plain HTTP development.
 
 ## Migrate existing installations
 
-Current head is `0015_personal_owner_map_runtime_insert`. Migrations 0006..0015 run in this order:
+Current head is `0016_consent_grant_bindings`. Migrations 0006..0016 run in this order:
 
 | Revision | Effect |
 |---|---|
@@ -288,10 +299,13 @@ Current head is `0015_personal_owner_map_runtime_insert`. Migrations 0006..0015 
 | `0012_raw_batch_retention` | Adds raw-batch expiry indexing, non-secret tombstone metadata/digests, and bounded dependency-safe garbage collection |
 | `0013_local_authentication` | Adds local accounts, single-use email capabilities, browser sessions, and shared throttles |
 | `0014_consumer_browser_onboarding` | Adds pre-authentication consumer requests, bootstrap mode, and enterprise browser transactions |
-| `0015_personal_owner_map_runtime_insert` | Grants the runtime role only the INSERT capability required to create personal connection owner mappings |
+| `0015_personal_owner_map_runtime_insert` | Widens `alembic_version.version_num` to 128 characters and grants the runtime role only the INSERT capability required to create personal connection owner mappings |
+| `0016_consent_grant_bindings` | Persists pending grants and selected-connection bindings at consent approval, activates the bound grant at code exchange, and cleans up unconsumed pending grants |
 
 Migration 0015 grants no owner-map SELECT, UPDATE, or DELETE capability. Personal list/read/delete paths use the
 `connection` table directly, and deleting a connection cascades to its owner-map row through the existing foreign key.
+Migration 0016 requires consumer approval and code exchange to operate on the same pending grant. Only active,
+unquarantined, owner-matched personal connections can be bound.
 
 For a fresh database, stop API/worker rollout and run `python -m icuhub migrate --to head` with `ICUHUB_DATABASE_URL`
 pointing to the migration role. Omitting `--to` also upgrades to head. Migrations 0008..0012 require a superuser or
@@ -352,20 +366,22 @@ For a populated pre-0006 database, do not run the direct-head command before own
    migration role. Any non-NULL reason is a stop condition. Also verify every intended connection has the expected
    `owner_user_id`, and every intended credential has the expected connection/field binding and `aad_version=2`.
    Quarantined rows are invisible to personal execution. There is no automatic reassignment or unquarantine operation.
-6. Finalize through 0015:
+6. Finalize through 0016:
 
    ```bash
    python -m icuhub migrate --to head
    ```
 
-   This applies 0008..0015. Then start the matching API and workers. Configure consumer and vendor OAuth only after
+   This applies 0008..0016. Then start the matching API and workers. Configure consumer and vendor OAuth only after
    their migrations complete.
 
 Rollback is limited. Once any credential reaches AAD v2, downgrade across 0007 raises by design; restore the
 pre-migration backup to redo a populated backfill. Downgrading 0008 does not undo encryption or restore dropped
 service-account OIDC values. Downgrading 0009 or 0010 drops its grants, protocol state, and history without a data
 guard. Downgrading 0011 removes durable action-grant linkage, downgrading 0012 drops raw-batch tombstones, and
-downgrading 0015 revokes runtime owner-map insertion. Later downgrades do not make the 0007 rewrap reversible.
+downgrading 0015 revokes runtime owner-map insertion while retaining the widened Alembic version column. Downgrading
+0016 deletes pending grants before removing consent-to-grant linkage. Later downgrades do not make the 0007 rewrap
+reversible.
 Downgrading 0006 drops owner maps and can also fail if per-owner
 slugs conflict under the old tenant-wide unique constraint. Prefer a rehearsed backup restore over reverse migration
 for populated production data.

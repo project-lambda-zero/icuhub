@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import os
 import uuid
@@ -35,6 +36,71 @@ async def _public_tables(url: str) -> list[str]:
             return list(result.scalars())
     finally:
         await engine.dispose()
+
+
+async def _version_state(url: str) -> tuple[int, list[str]]:
+    engine = create_engine(url)
+    try:
+        async with engine.connect() as connection:
+            width = (
+                await connection.execute(
+                    text(
+                        "SELECT character_maximum_length FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'alembic_version' "
+                        "AND column_name = 'version_num'"
+                    )
+                )
+            ).scalar_one()
+            versions = list((await connection.execute(text("SELECT version_num FROM alembic_version"))).scalars())
+            return int(width), versions
+    finally:
+        await engine.dispose()
+
+
+def test_0015_widens_revision_column_before_runtime_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = importlib.import_module(
+        "icuhub.storage.migrations.versions.0015_personal_owner_map_runtime_insert"
+    )
+    operations: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def alter_column(*args: Any, **kwargs: Any) -> None:
+        operations.append(("alter_column", args, kwargs))
+
+    def execute(statement: str) -> None:
+        operations.append(("execute", (statement,), {}))
+
+    monkeypatch.setattr(migration.op, "alter_column", alter_column)
+    monkeypatch.setattr(migration.op, "execute", execute)
+    migration.upgrade()
+
+    assert [operation[0] for operation in operations] == ["alter_column", "execute"]
+    _, args, kwargs = operations[0]
+    assert args == ("alembic_version", "version_num")
+    assert kwargs["existing_type"].length == 32
+    assert kwargs["type_"].length == 128
+    assert kwargs["nullable"] is False
+    assert "GRANT INSERT ON personal_connection_owner_map" in operations[1][1][0]
+
+    operations.clear()
+    migration.downgrade()
+    assert [operation[0] for operation in operations] == ["execute"]
+    assert "REVOKE INSERT ON personal_connection_owner_map" in operations[0][1][0]
+
+
+def test_0015_upgrade_from_0013_stores_long_revision_without_narrowing_on_downgrade(
+    owner_database_url: str,
+    alembic_config: Config,
+    reset_schema: Callable[[str], None],
+) -> None:
+    reset_schema(owner_database_url)
+    command.upgrade(alembic_config, "0013_local_authentication")
+    assert asyncio.run(_version_state(owner_database_url)) == (32, ["0013_local_authentication"])
+
+    command.upgrade(alembic_config, "0015_personal_owner_map_runtime_insert")
+    assert asyncio.run(_version_state(owner_database_url)) == (128, ["0015_personal_owner_map_runtime_insert"])
+
+    command.downgrade(alembic_config, "0014_consumer_browser_onboarding")
+    assert asyncio.run(_version_state(owner_database_url)) == (128, ["0014_consumer_browser_onboarding"])
 
 
 def test_upgrade_downgrade_upgrade_round_trip(

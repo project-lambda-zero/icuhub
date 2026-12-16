@@ -24,6 +24,7 @@ __all__ = [
     "disable_end_user",
     "due_stream_states",
     "end_user_by_identity",
+    "end_user_by_id",
     "lookup_webhook_endpoint",
     "service_account_by_prefix",
 ]
@@ -132,6 +133,16 @@ async def end_user_by_identity(
             session,
             "SELECT * FROM icuhub_end_user_by_identity(:issuer, :subject)",
             {"issuer": issuer, "subject": subject},
+        )
+    return _end_user(rows[0]) if rows else None
+
+
+async def end_user_by_id(user_id: uuid.UUID, *, engine: AsyncEngine | None = None) -> EndUserRow | None:
+    async with admin_session(engine=engine) as session:
+        rows = await _rows(
+            session,
+            "SELECT * FROM icuhub_end_user_by_id(:user_id)",
+            {"user_id": user_id},
         )
     return _end_user(rows[0]) if rows else None
 

@@ -223,9 +223,10 @@ All initiated by `icuhub-worker` (scheduled pulls, approved actions) or `icuhub-
 FQDN-based egress for SaaS vendors needs a CNI that supports FQDN policies or narrow, operator-maintained destination
 CIDRs; plain Kubernetes NetworkPolicy is IP/CIDR only. Application egress independently resolves and validates every
 DNS answer and pins the connection to those addresses. A private DNS name also needs an exact `private_hosts` exception
-in trusted runtime wiring; no process environment key supplies it. A literal approved private-IP base URL receives only
-that host's exception. Loopback and plain HTTP development have separate exact-host controls. NetworkPolicy never
-substitutes for these application checks.
+in connection configuration where the connector manifest exposes that field, including Archer. Stock `ConnectorRuntime`
+applies the exception to that connection; no process environment key supplies it. A literal approved private-IP base URL
+receives only that host's exception. Loopback and plain HTTP development have separate exact-host controls. NetworkPolicy
+never substitutes for these application checks.
 
 ## 9. Firewall request template (example rows)
 

@@ -34,7 +34,8 @@ from icuhub.storage import consumer as store
 from icuhub.storage.consumer import ConsumerClientRow, ConsumerConnectionMetadata, ConsumerGrantMetadata
 from icuhub.storage.db import session_scope
 from icuhub.storage.local_auth import acquire_throttle
-from icuhub.storage.models import Connection, EndUser
+from icuhub.storage.models import Connection
+from icuhub.storage.system import end_user_by_id
 
 __all__ = [
     "BOOTSTRAP_SCOPES",
@@ -400,7 +401,7 @@ class ConsumerOAuthService:
                             Connection.tenant_id == tenant_id,
                             Connection.owner_user_id == user_id,
                             Connection.quarantine_reason.is_(None),
-                            Connection.status != "disabled",
+                            Connection.status == "active",
                         )
                     )
                 )
@@ -479,9 +480,8 @@ class ConsumerOAuthService:
         )
         if row is None or row.user_id is None or row.tenant_id is None:
             raise ConsumerOAuthError("access_denied", "enterprise browser authentication is invalid", status=401)
-        async with session_scope(row.tenant_id, user_id=row.user_id, engine=self._engine) as session:
-            user = await session.get(EndUser, row.user_id)
-        if user is None or user.disabled_at is not None:
+        user = await end_user_by_id(row.user_id, engine=self._engine)
+        if user is None or user.disabled_at is not None or user.tenant_id != row.tenant_id:
             raise ConsumerOAuthError("access_denied", "enterprise browser authentication is invalid", status=401)
         caller = Caller(
             id=str(user.id),
@@ -579,6 +579,8 @@ class ConsumerOAuthService:
         ):
             raise ConsumerOAuthError("invalid_scope", "bootstrap authorization has invalid scopes")
         code = random_protocol_secret()
+        grant_id = uuid.uuid4()
+        grant_expires_at = now + timedelta(seconds=self.config.grant_ttl_seconds)
         async with session_scope(row.tenant_id, user_id=user_id, engine=self._engine) as session:
             redirect_uri = await store.approve_authorization(
                 request_id,
@@ -589,10 +591,28 @@ class ConsumerOAuthService:
                 connection_ids,
                 now,
                 now + timedelta(seconds=self.config.code_ttl_seconds),
+                grant_id,
+                grant_expires_at,
                 session=session,
             )
             if redirect_uri is None:
                 raise _invalid_request("authorization request is expired, already decided, or has invalid connections")
+            await audit_append(
+                session,
+                row.tenant_id,
+                ts=now,
+                caller_id=f"oidc:{user_id}",
+                operation="consumer.grant.create",
+                status="succeeded",
+                detail_json={
+                    "grant_id": str(grant_id),
+                    "client_id": row.client_id,
+                    "user_id": str(user_id),
+                    "scopes": list(row.scopes),
+                    "connection_ids": [str(value) for value in connection_ids],
+                    "expires_at": grant_expires_at.isoformat(),
+                },
+            )
             await audit_append(
                 session,
                 row.tenant_id,
@@ -637,7 +657,7 @@ class ConsumerOAuthService:
             raise _invalid_grant()
         code_hash = digest_secret(code)
         row = await store.authorization_by_code(code_hash, client.id, engine=self._engine)
-        if row is None or row.tenant_id is None or row.user_id is None:
+        if row is None or row.tenant_id is None or row.user_id is None or row.grant_id is None:
             raise _invalid_grant()
         try:
             challenge = pkce_challenge(code_verifier)
@@ -647,7 +667,7 @@ class ConsumerOAuthService:
             raise _invalid_grant("authorization code binding failed")
         audience, scopes = self._token_parameters(audience, scope, row.scopes)
         now = datetime.now(UTC)
-        grant_id = uuid.uuid4()
+        grant_id = row.grant_id
         issued = self.tokens.issue_access_token(
             subject=row.user_id,
             client_id=client.id,
@@ -662,8 +682,6 @@ class ConsumerOAuthService:
                 client_id=client.id,
                 redirect_uri=redirect_uri,
                 pkce_challenge=challenge,
-                grant_id=grant_id,
-                grant_expires_at=now + timedelta(seconds=self.config.grant_ttl_seconds),
                 jti_hash=issued.jti_hash,
                 audience=audience,
                 scopes=scopes,
@@ -675,22 +693,6 @@ class ConsumerOAuthService:
             )
             if exchanged is None:
                 raise _invalid_grant()
-            await audit_append(
-                session,
-                exchanged.grant.tenant_id,
-                ts=now,
-                caller_id=_audit_caller(client.id),
-                operation="consumer.grant.create",
-                status="succeeded",
-                detail_json={
-                    "grant_id": str(exchanged.grant.id),
-                    "client_id": client.id,
-                    "user_id": str(exchanged.grant.user_id),
-                    "scopes": list(exchanged.grant.scopes),
-                    "connection_ids": [str(value.id) for value in exchanged.grant.connections],
-                    "expires_at": exchanged.grant.expires_at.isoformat(),
-                },
-            )
             await _audit_token_issue(session, exchanged.grant, issued, audience, scopes)
         return ConsumerTokenResult(issued, exchanged.grant, scopes, audience)
 

@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import ssl
+import uuid
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, cast
 
 import httpcore2
 import httpx2
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from icuhub.connectors.archer import Archer
+from icuhub.core import runtime as runtime_module
+from icuhub.core.runtime import ConnectorRuntime
 from icuhub.kit._urls import Origin, normalize_base_url, origin_of, require_https, resolve_request_url
 from icuhub.kit.auth import BearerToken, OAuth2ClientCredentials
 from icuhub.kit.errors import ConfigError, UnsafeUrl
@@ -240,6 +245,52 @@ def test_explicit_private_on_prem_hostname_does_not_widen_other_hosts() -> None:
     assert asyncio.run(resolve("onprem.example.test")) == ("10.0.0.8",)
     with pytest.raises(UnsafeUrl):
         asyncio.run(resolve("public.example.test"))
+
+
+def test_runtime_applies_only_connection_private_hosts_to_dns_egress(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broker:
+        async def resolve(self, *args: Any, **kwargs: Any) -> bytes:
+            return b"password"
+
+    connection = runtime_module.Connection(
+        id=uuid.uuid4(),
+        tenant_id=uuid.uuid4(),
+        owner_user_id=uuid.uuid4(),
+        kind="archer",
+        display_name="Archer on-prem",
+        status="active",
+        config_json={
+            "base_url": "https://archer.internal.example",
+            "instance_name": "default",
+            "user": "api-user",
+            "password": {"ref": "vault:archer-password"},
+            "private_hosts": ["archer.internal.example"],
+        },
+    )
+    captured: dict[str, Any] = {}
+
+    async def get_connection(*args: Any) -> Any:
+        return connection
+
+    def capture_http(config: ConnectorConfig, auth: Any, **kwargs: Any) -> VendorHttp:
+        captured["policy"] = kwargs["egress_policy"]
+        return cast(VendorHttp, object())
+
+    monkeypatch.setattr(runtime_module, "build_http", capture_http)
+    runtime = ConnectorRuntime(cast(Any, Broker()), settings=object(), registry={"archer": Archer})
+    monkeypatch.setattr(runtime, "_connection", get_connection)
+
+    asyncio.run(runtime.open(cast(AsyncSession, object()), cast(Any, object()), connection.id))
+
+    policy = captured["policy"]
+    assert policy.private_hosts == frozenset({"archer.internal.example"})
+
+    async def resolver(host: str, port: int) -> Iterable[str]:
+        return ["10.0.0.8"]
+
+    assert asyncio.run(policy.resolve("archer.internal.example", 443, resolver)) == ("10.0.0.8",)
+    with pytest.raises(UnsafeUrl):
+        asyncio.run(policy.resolve("unapproved.internal.example", 443, resolver))
 
 
 def test_resolution_failure_and_empty_answers_fail_closed_without_leaking_details() -> None:

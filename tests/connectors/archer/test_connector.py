@@ -64,6 +64,44 @@ def test_config_domain_session_requires_user_domain():
         )
 
 
+def test_config_report_ids_parse_json_object_keys_and_values():
+    config = ArcherConfig.model_validate(
+        {
+            "base_url": "https://archer.example.test",
+            "instance_name": "default",
+            "user": "api-user",
+            "password": {"ref": "vault:archer-password"},
+            "report_ids": {"401": "9108"},
+        }
+    )
+
+    assert config.report_ids == {401: 9108}
+
+
+@pytest.mark.parametrize(
+    "report_ids",
+    [
+        {"not-a-level": 9108},
+        {"401": "not-a-report"},
+        {"0": 9108},
+        {"401": 0},
+        {"-1": 9108},
+        {"401": -1},
+    ],
+)
+def test_config_report_ids_reject_invalid_level_or_report_ids(report_ids):
+    with pytest.raises(ValidationError):
+        ArcherConfig.model_validate(
+            {
+                "base_url": "https://archer.example.test",
+                "instance_name": "default",
+                "user": "api-user",
+                "password": {"ref": "vault:archer-password"},
+                "report_ids": report_ids,
+            }
+        )
+
+
 def test_check_healthy_and_content_api_not_evaluated():
     connector = make_archer(RouteTransport(healthy_routes()))
     report = asyncio.run(connector.check())

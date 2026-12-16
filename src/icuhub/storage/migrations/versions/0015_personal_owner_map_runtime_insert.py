@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0015_personal_owner_map_runtime_insert"
@@ -11,6 +12,15 @@ depends_on: str | None = None
 
 
 def upgrade() -> None:
+    # Alembic writes this revision after upgrade(); widen its pre-existing
+    # version table first so upgrades from 0013 and earlier can commit it.
+    op.alter_column(
+        "alembic_version",
+        "version_num",
+        existing_type=sa.String(length=32),
+        type_=sa.String(length=128),
+        nullable=False,
+    )
     op.execute(
         """
         DO $$
@@ -25,6 +35,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Keep the widened column: this migration's 38-character revision is still
+    # stored while downgrade() runs, so narrowing here would fail or truncate.
     op.execute(
         """
         DO $$

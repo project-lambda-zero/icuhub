@@ -1,6 +1,6 @@
 """Archer GRC configuration, reference, and I/O models."""
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -60,6 +60,8 @@ class ArcherConfig(ConnectorConfig):
     user_domain: str | None = None
     password: SecretRef
     record_types: dict[str, ArcherRecordTypeMap] = Field(default_factory=dict)
+    report_ids: dict[Annotated[int, Field(ge=1)], Annotated[int, Field(ge=1)]] = Field(default_factory=dict)
+    private_hosts: tuple[str, ...] = ()
     page_size: int = Field(100, ge=1, le=1000)
     max_pages: int = Field(10_000, ge=1, le=100_000)
     attachment_max_bytes: int = Field(16 * 1024 * 1024, ge=1, le=64 * 1024 * 1024)

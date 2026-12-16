@@ -70,6 +70,7 @@ class ConsumerAuthorizationRequest(Base):
     __table_args__ = (
         Index("ix_consumer_authorization_code_hash", "code_hash", unique=True),
         Index("ix_consumer_authorization_request_expires_at", "expires_at"),
+        UniqueConstraint("grant_id", name="uq_consumer_authorization_grant"),
     )
 
     id: Mapped[uuid.UUID] = _pk()
@@ -87,6 +88,7 @@ class ConsumerAuthorizationRequest(Base):
     browser_session_hash: Mapped[str | None] = mapped_column(String(64))
     browser_session_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     selected_connection_ids: Mapped[list[Any] | None] = mapped_column(JSONB)
+    grant_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("consumer_grant.id", ondelete="CASCADE"))
     code_hash: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created()
     expires_at: Mapped[datetime]

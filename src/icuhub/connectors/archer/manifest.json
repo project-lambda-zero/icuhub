@@ -418,6 +418,14 @@
         "$ref": "#/$defs/SecretRef",
         "writeOnly": true
       },
+      "private_hosts": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "title": "Private Hosts",
+        "type": "array"
+      },
       "proxy_url": {
         "anyOf": [
           {
@@ -435,6 +443,14 @@
           "$ref": "#/$defs/ArcherRecordTypeMap"
         },
         "title": "Record Types",
+        "type": "object"
+      },
+      "report_ids": {
+        "additionalProperties": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "title": "Report Ids",
         "type": "object"
       },
       "timeout_s": {

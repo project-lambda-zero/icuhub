@@ -27,6 +27,7 @@ from sqlalchemy import text
 import icuhub.api.browser as browser_api
 import icuhub.api.consumer as consumer_api
 import icuhub.core.consumer_oauth as consumer_core
+from icuhub.api.auth import current_caller
 from icuhub.api.browser import get_local_auth_service
 from icuhub.api.browser_oidc import EnterpriseOidcBrowserService
 from icuhub.api.consumer import _optional_direct_caller, register_consumer_routes
@@ -255,6 +256,7 @@ def consumer(
     register_consumer_routes(app)
     app.include_router(users_router)
     app.dependency_overrides[_optional_direct_caller] = lambda: active["caller"]
+    app.dependency_overrides[current_caller] = lambda: active["caller"]
     app.dependency_overrides[get_consumer_oauth_service] = lambda: service
 
     @app.get("/v1/consumer/protected")
@@ -423,6 +425,158 @@ def test_consent_exchange_metadata_and_explicit_connections(consumer: ConsumerFi
     assert metadata["connections"][0]["kind"] == "gitlab"
     assert metadata["connections"][0]["health"]["status"] == "healthy"
     assert future not in {uuid.UUID(item["connection_id"]) for item in metadata["connections"]}
+
+
+def test_consent_approval_persists_scoped_bindings_before_exchange(consumer: ConsumerFixture) -> None:
+    query, html = _begin(consumer)
+    selected = consumer.connection_ids
+    assert all(str(connection_id) in html for connection_id in selected)
+
+    location = _approve(consumer, query, *selected)
+    grants = _owner_rows(
+        consumer.owner_database_url,
+        "SELECT id, tenant_id, user_id, client_id, status FROM consumer_grant",
+    )
+    assert len(grants) == 1
+    grant = grants[0]
+    assert grant["tenant_id"] == consumer.tenant_id
+    assert grant["user_id"] == consumer.user_id
+    assert grant["client_id"] == CLIENT_ID
+    assert grant["status"] == "pending"
+    requests = _owner_rows(
+        consumer.owner_database_url,
+        "SELECT grant_id FROM consumer_authorization_request WHERE id = :id",
+        {"id": query["request_id"]},
+    )
+    assert requests == [{"grant_id": grant["id"]}]
+    bindings = _owner_rows(
+        consumer.owner_database_url,
+        "SELECT grant_id, connection_id, tenant_id, user_id FROM consumer_grant_connection "
+        "WHERE grant_id = :grant_id ORDER BY connection_id",
+        {"grant_id": grant["id"]},
+    )
+    assert {row["connection_id"] for row in bindings} == set(selected)
+    assert all(
+        row["grant_id"] == grant["id"]
+        and row["tenant_id"] == consumer.tenant_id
+        and row["user_id"] == consumer.user_id
+        for row in bindings
+    )
+
+    replay = _consent_values(query)
+    replay["consent"] = "approve"
+    replay["connection_id"] = [str(value) for value in selected]
+    status, _, body = _post_form(consumer.call, "/oauth/authorize", replay)
+    assert status == 400
+    assert _json(body)["error"] == "invalid_request"
+    assert _owner_rows(consumer.owner_database_url, "SELECT id FROM consumer_grant") == [{"id": grant["id"]}]
+    assert len(_owner_rows(consumer.owner_database_url, "SELECT * FROM consumer_grant_connection")) == len(selected)
+
+    status, _, body = _exchange(consumer, _code(location), query["code_verifier"])
+    assert status == 200, body
+    payload = _json(body)
+    assert payload["grant_id"] == str(grant["id"])
+    assert set(payload["connection_ids"]) == {str(value) for value in selected}
+    assert _owner_rows(consumer.owner_database_url, "SELECT id, status FROM consumer_grant") == [
+        {"id": grant["id"], "status": "active"}
+    ]
+    assert len(_owner_rows(consumer.owner_database_url, "SELECT * FROM consumer_grant_connection")) == len(selected)
+
+
+@pytest.mark.parametrize("invalid_kind", ["unknown", "unowned", "cross_tenant", "paused"])
+def test_consent_rejects_invalid_connections_without_partial_approval(
+    consumer: ConsumerFixture, invalid_kind: str
+) -> None:
+    invalid_id = uuid.uuid4()
+    if invalid_kind == "unowned":
+        _owner_execute(
+            consumer.owner_database_url,
+            """
+            INSERT INTO connection (
+                id, tenant_id, owner_user_id, kind, slug, display_name, config_json,
+                egress_class, allowed_operations, status, quarantine_reason
+            ) VALUES (
+                :id, :tenant_id, NULL, 'gitlab', 'unowned', 'Unowned', '{}'::jsonb,
+                'vendor_tenant', ARRAY['read_project'], 'disabled', 'unowned test connection'
+            )
+            """,
+            {"id": invalid_id, "tenant_id": consumer.tenant_id},
+        )
+    elif invalid_kind == "paused":
+        _owner_execute(
+            consumer.owner_database_url,
+            """
+            INSERT INTO connection (
+                id, tenant_id, owner_user_id, kind, slug, display_name, config_json,
+                egress_class, allowed_operations, status, quarantine_reason
+            ) VALUES (
+                :id, :tenant_id, :user_id, 'gitlab', 'paused', 'Paused', '{}'::jsonb,
+                'vendor_tenant', ARRAY['read_project'], 'paused', NULL
+            )
+            """,
+            {"id": invalid_id, "tenant_id": consumer.tenant_id, "user_id": consumer.user_id},
+        )
+    elif invalid_kind == "cross_tenant":
+        _, other_connections = asyncio.run(_seed_user("other-consumer-user"))
+        invalid_id = other_connections[0]
+
+    query, html = _begin(consumer)
+    assert str(invalid_id) not in html
+    submitted = _consent_values(query)
+    submitted["consent"] = "approve"
+    submitted["connection_id"] = [str(consumer.connection_ids[0]), str(invalid_id)]
+    status, _, body = _post_form(consumer.call, "/oauth/authorize", submitted)
+    assert status == 400
+    assert _json(body)["error"] == "invalid_request"
+    requests = _owner_rows(
+        consumer.owner_database_url,
+        "SELECT approved_at, code_hash, grant_id FROM consumer_authorization_request WHERE id = :id",
+        {"id": query["request_id"]},
+    )
+    assert requests == [{"approved_at": None, "code_hash": None, "grant_id": None}]
+    assert _owner_rows(consumer.owner_database_url, "SELECT id FROM consumer_grant") == []
+    assert _owner_rows(consumer.owner_database_url, "SELECT grant_id FROM consumer_grant_connection") == []
+
+
+def test_pausing_after_approval_prevents_exchange_activation(consumer: ConsumerFixture) -> None:
+    query, _ = _begin(consumer)
+    location = _approve(consumer, query, consumer.connection_ids[0])
+    request = _owner_rows(
+        consumer.owner_database_url,
+        "SELECT grant_id FROM consumer_authorization_request WHERE id = :id",
+        {"id": query["request_id"]},
+    )[0]
+    grant_id = request["grant_id"]
+    assert _owner_rows(
+        consumer.owner_database_url,
+        "SELECT status FROM consumer_grant WHERE id = :id",
+        {"id": grant_id},
+    ) == [{"status": "pending"}]
+
+    _owner_execute(
+        consumer.owner_database_url,
+        "UPDATE connection SET status = 'paused' WHERE id = :id",
+        {"id": consumer.connection_ids[0]},
+    )
+    status, _, body = _exchange(consumer, _code(location), query["code_verifier"])
+    assert status == 400
+    assert _json(body)["error"] == "invalid_grant"
+    assert _owner_rows(
+        consumer.owner_database_url,
+        "SELECT status FROM consumer_grant WHERE id = :id",
+        {"id": grant_id},
+    ) == [{"status": "pending"}]
+    assert _owner_rows(
+        consumer.owner_database_url,
+        "SELECT grant_id, connection_id FROM consumer_grant_connection WHERE grant_id = :id",
+        {"id": grant_id},
+    ) == [{"grant_id": grant_id, "connection_id": consumer.connection_ids[0]}]
+    assert _owner_rows(
+        consumer.owner_database_url,
+        "SELECT consumed_at FROM consumer_authorization_request WHERE id = :id",
+        {"id": query["request_id"]},
+    ) == [{"consumed_at": None}]
+    assert _owner_rows(consumer.owner_database_url, "SELECT jti_hash FROM consumer_access_token") == []
 
 
 def test_consent_denial_returns_access_denied_without_grant(consumer: ConsumerFixture) -> None:
@@ -930,13 +1084,15 @@ def test_full_mode_and_database_reject_empty_connection_selection(consumer: Cons
     rows = _owner_rows(
         consumer.owner_database_url,
         "SELECT icuhub_consumer_authorization_approve("
-        ":request_id, :user_id, :consent_hash, :state_hash, :code_hash, '{}'::uuid[], now(), now() + interval '1 minute')",
+        ":request_id, :user_id, :consent_hash, :state_hash, :code_hash, '{}'::uuid[], "
+        "now(), now() + interval '1 minute', :grant_id, now() + interval '1 hour')",
         {
             "request_id": query["request_id"],
             "user_id": consumer.user_id,
             "consent_hash": digest_secret(query["consent_token"]),
             "state_hash": digest_secret(query["state"]),
             "code_hash": digest_secret(secrets.token_urlsafe(32)),
+            "grant_id": uuid.uuid4(),
         },
     )
     assert rows == []
@@ -1323,6 +1479,11 @@ def test_cleanup_reclaims_terminal_rows_without_expiring_live_codes(consumer: Co
     expired_query, _ = _begin(consumer)
     expired_location = _approve(consumer, expired_query)
     assert _code(expired_location)
+    expired_grant_id = _owner_rows(
+        consumer.owner_database_url,
+        "SELECT grant_id FROM consumer_authorization_request WHERE id = :id",
+        {"id": expired_query["request_id"]},
+    )[0]["grant_id"]
 
     pending_query, _ = _begin(consumer)
 
@@ -1376,7 +1537,8 @@ def test_cleanup_reclaims_terminal_rows_without_expiring_live_codes(consumer: Co
     )
     _owner_execute(
         consumer.owner_database_url,
-        "UPDATE consumer_enterprise_request SET expires_at = now() - interval '1 second' WHERE id = :id",
+        "UPDATE consumer_enterprise_request SET created_at = now() - interval '2 seconds', "
+        "expires_at = now() - interval '1 second' WHERE id = :id",
         {"id": enterprise_id},
     )
 
@@ -1385,6 +1547,9 @@ def test_cleanup_reclaims_terminal_rows_without_expiring_live_codes(consumer: Co
     remaining_ids = {str(row["id"]) for row in remaining}
     assert remaining_ids == {live_query["request_id"], str(enterprise_parent)}
     assert _owner_rows(consumer.owner_database_url, "SELECT id FROM consumer_enterprise_request") == []
+    assert _owner_rows(
+        consumer.owner_database_url, "SELECT id FROM consumer_grant WHERE id = :id", {"id": expired_grant_id}
+    ) == []
     assert _owner_rows(
         consumer.owner_database_url, "SELECT id FROM consumer_grant WHERE id = :id", {"id": consumed_grant}
     )

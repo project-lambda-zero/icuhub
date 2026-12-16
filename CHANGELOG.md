@@ -90,6 +90,24 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Archer action planning permits only declared authentication and read-only POST endpoints, and cached clients no longer retain the planning facade into apply.
 - One-shot test scenarios dispose per-loop database pools before loop shutdown, preventing connection exhaustion across the offline suite.
 
+## [0.0.6] - 2026-12-17 -- Archer search fallback and durable consent grants
+
+### Added
+
+- Archer connection configuration now accepts `report_ids`, mapping positive level IDs to saved report IDs for empty ad-hoc search fallback, and `private_hosts`, applying exact per-connection private-DNS egress exceptions through the stock runtime.
+
+### Fixed
+
+- Archer SOAP searches now treat missing result elements as empty and parse escaped XML record payloads. Malformed nonempty results still fail closed instead of triggering saved-report fallback.
+- Consent approval and code exchange now bind only active, unquarantined, owner-matched personal connections.
+- Migration `0015_personal_owner_map_runtime_insert` widens `alembic_version.version_num` to 128 characters before storing its revision, while retaining the least-privilege runtime owner-map insert grant.
+- Migration `0016_consent_grant_bindings` persists a pending grant and its selected connection bindings at consent approval, activates that exact grant only during code exchange, and removes unconsumed pending grants during authorization cleanup.
+
+### Upgrade notes
+
+- Stop the API and workers, then run `python -m icuhub migrate --to head` with the migration database role before starting the matching 0.0.6 services. This applies the 0015 version-column widening and the 0016 consent grant lifecycle contract. Do not mix old and new workers across the migration boundary.
+- Configure Archer `report_ids` and `private_hosts` in the connection `config` object as described in `README.md`. There is no `ICUHUB_PRIVATE_HOSTS` environment variable.
+
 ## [0.0.5] - 2026-12-16 -- atomic personal connection ownership and runtime privileges
 
 ### Fixed
