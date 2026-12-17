@@ -139,7 +139,8 @@ Every personal connection, credential, mutation, token, and execution route belo
 | Operation | Route and required input |
 |---|---|
 | List own or grant-selected connections | `GET /v1/connections`; responses contain no config or secrets |
-| Create | `POST /v1/connections` with `kind`, `slug`, `display_name`, `config`, `secrets`, optional `egress_class` and `allowed_operations` |
+| List reusable credential metadata | `GET /v1/credentials`; owner-scoped active sources only, further limited to the selected consumer grant; responses contain no secret material or references |
+| Create | `POST /v1/connections` with `kind`, `slug`, `display_name`, `config`, `secrets`, optional `credential_ids`, `secret_names`, `egress_class`, and `allowed_operations` |
 | Read or update | `GET` or `PATCH /v1/connections/{connection_id}`; update accepts display name, config, secrets, allowed operations, and `active`, `paused`, or `disabled` status |
 | Delete | `DELETE /v1/connections/{connection_id}`; findings require `?force=true` |
 | Rotate one secret | `PUT /v1/connections/{connection_id}/secrets/{field}` with `{"value":"..."}` |
@@ -148,10 +149,7 @@ Every personal connection, credential, mutation, token, and execution route belo
 | Health | `POST /v1/connections/{connection_id}/health` |
 | Source archive | `POST /v1/connections/{connection_id}/source-archive`; bounded ZIP bytes remain on this authorized REST route, never MCP |
 
-Supply nonsecret fields only in `config` and secret-typed fields only in `secrets`. Do not submit `{ref:...}` objects;
-ICUHUB issues credential references after encrypted storage. Create stores and validates atomically. Updates merge the
-supplied config and secret subsets, but cannot change owner or credential binding. Invisible, cross-owner, and
-quarantined connections fail closed. Service accounts and unbootstrapped users cannot open personal connections.
+Supply nonsecret fields only in `config`. For each secret-typed field, either provide its raw value in `secrets` with a human-readable name in `secret_names`, or select an existing server-issued ID in `credential_ids`. Do not submit `{ref:...}` objects; ICUHUB issues credential references after encrypted storage. The credential catalog is metadata-only and contains only active source connections in the caller's owner scope and selected consumer grant. Reuse atomically re-encrypts the source value under a fresh target connection and field binding; it never shares the source reference. Create stores and validates atomically. Updates merge the supplied config and secret subsets, but cannot change owner or credential binding. Invisible, cross-owner, and quarantined connections fail closed. Service accounts and unbootstrapped users cannot open personal connections.
 
 ### Link AILA and maintain grants
 

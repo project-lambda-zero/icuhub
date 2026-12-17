@@ -90,6 +90,23 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Archer action planning permits only declared authentication and read-only POST endpoints, and cached clients no longer retain the planning facade into apply.
 - One-shot test scenarios dispose per-loop database pools before loop shutdown, preventing connection exhaustion across the offline suite.
 
+## [0.0.7] - 2026-12-17 -- Scoped reusable credentials and Jira form metadata
+
+### Added
+
+- Added `GET /v1/credentials`, a metadata-only catalog of reusable credentials limited to the caller's owner scope, active source connections, and selected consumer grant.
+- Connection creation now accepts `credential_ids` for existing credential selection and `secret_names` for named inline secret creation.
+- Jira Cloud schema metadata now declares conditional access token, API token, and client secret requirements through `x-required-when` for the selected authentication method.
+
+### Changed
+
+- Existing credentials are copied atomically by re-encrypting the source value under a fresh target connection and field binding. Active source ownership and consumer grant selection are enforced during the copy.
+- Connection mutation reads and credential-copy source reads now take row locks, serializing conflicting credential and connection changes.
+
+### Upgrade notes
+
+- No database migration is required. Restart the API and workers with matching 0.0.7 code before using reusable credential selection.
+
 ## [0.0.6] - 2026-12-17 -- Archer search fallback and durable consent grants
 
 ### Added

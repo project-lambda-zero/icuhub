@@ -15,7 +15,7 @@ from icuhub.core.credentials import CredentialBroker
 from icuhub.kit.connector import Connector
 from icuhub.kit.errors import ConfigError, NotFound, PermissionDenied
 from icuhub.kit.types import SecretRef
-from icuhub.storage.models import Connection, Finding
+from icuhub.storage.models import Connection, Credential, Finding
 
 __all__ = [
     "connection_execution_caller",
@@ -24,6 +24,7 @@ __all__ = [
     "execution_caller",
     "get_connection",
     "list_connections",
+    "list_credentials",
     "owner_predicates",
     "require_personal_owner",
     "rotate_secret",
@@ -96,14 +97,28 @@ def owner_predicates(caller: Caller) -> tuple[Any, ...]:
     return predicates
 
 
-def _reject_secret_injection(cls: type[Connector], config: dict[str, Any], secrets: dict[str, str]) -> None:
+def _reject_secret_injection(
+    cls: type[Connector],
+    config: dict[str, Any],
+    secrets: dict[str, str],
+    credential_ids: dict[str, uuid.UUID] | None = None,
+    secret_names: dict[str, str] | None = None,
+) -> None:
     fields = secret_fields(cls)
-    unknown = set(secrets) - set(fields)
+    existing = credential_ids or {}
+    names = secret_names or {}
+    supplied = set(secrets) | set(existing) | set(names)
+    unknown = supplied - set(fields)
     if unknown:
         raise ConfigError(f"secrets supplied for non-secret fields: {sorted(unknown)}")
+    conflicts = set(secrets) & set(existing)
+    if conflicts:
+        raise ConfigError(f"raw secrets and existing credentials conflict for fields: {sorted(conflicts)}")
+    if any(not names[field].strip() or len(names[field]) > 200 for field in secrets if field in names):
+        raise ConfigError("credential names must contain between 1 and 200 characters")
     injected = set(config) & set(fields)
     if injected:
-        raise ConfigError(f"secret fields must be supplied only through secrets: {sorted(injected)}")
+        raise ConfigError(f"secret fields must be supplied only through secrets or credential_ids: {sorted(injected)}")
 
     def walk(value: Any) -> None:
         if isinstance(value, dict):
@@ -125,19 +140,35 @@ async def _store_secrets(
     cls: type[Connector],
     config: dict[str, Any],
     secrets: dict[str, str],
+    credential_ids: dict[str, uuid.UUID] | None = None,
+    secret_names: dict[str, str] | None = None,
+    allowed_source_connection_ids: tuple[uuid.UUID, ...] | None = None,
 ) -> dict[str, Any]:
     resolved = dict(config)
     owner_user_id = connection.owner_user_id
     if owner_user_id is None:
         raise PermissionDenied("personal connection owner is required")
+    existing = credential_ids or {}
+    names = secret_names or {}
     for name, value in secrets.items():
         ref = await broker.store(
             connection.tenant_id,
-            f"{cls.kind}.{name}",
+            names.get(name, f"{cls.kind}.{name}"),
             value.encode("utf-8"),
             owner_user_id=owner_user_id,
             connection_id=connection.id,
             field_name=name,
+            session=session,
+        )
+        resolved[name] = {"ref": ref.ref}
+    for name, credential_id in existing.items():
+        ref = await broker.copy(
+            connection.tenant_id,
+            credential_id,
+            owner_user_id=owner_user_id,
+            connection_id=connection.id,
+            field_name=name,
+            allowed_source_connection_ids=allowed_source_connection_ids,
             session=session,
         )
         resolved[name] = {"ref": ref.ref}
@@ -155,6 +186,8 @@ async def create_connection(
     secrets: dict[str, str],
     registry: dict[str, type[Connector]],
     broker: CredentialBroker,
+    credential_ids: dict[str, uuid.UUID] | None = None,
+    secret_names: dict[str, str] | None = None,
     egress_class: str = "vendor_tenant",
     allowed_operations: list[str] | None = None,
 ) -> Connection:
@@ -163,7 +196,7 @@ async def create_connection(
     if kind not in registry:
         raise ConfigError(f"unknown connector kind {kind!r}")
     cls = registry[kind]
-    _reject_secret_injection(cls, config, secrets)
+    _reject_secret_injection(cls, config, secrets, credential_ids, secret_names)
     owner_user_id = require_personal_owner(caller)
     connection = Connection(
         id=uuid.uuid4(),
@@ -188,7 +221,18 @@ async def create_connection(
         ),
         {"connection_id": connection.id, "owner_user_id": owner_user_id},
     )
-    resolved = await _store_secrets(session, broker, connection, cls, config, secrets)
+    allowed_source_connection_ids = caller.connection_ids if caller.kind == "consumer" else None
+    resolved = await _store_secrets(
+        session,
+        broker,
+        connection,
+        cls,
+        config,
+        secrets,
+        credential_ids,
+        secret_names,
+        allowed_source_connection_ids,
+    )
     cls.config_model.model_validate(resolved)
     connection.config_json = resolved
     await session.flush()
@@ -205,8 +249,13 @@ async def create_connection(
     return connection
 
 
-async def get_connection(session: AsyncSession, caller: Caller, connection_id: uuid.UUID) -> Connection:
-    result = await session.execute(select(Connection).where(Connection.id == connection_id, *owner_predicates(caller)))
+async def get_connection(
+    session: AsyncSession, caller: Caller, connection_id: uuid.UUID, *, for_update: bool = False
+) -> Connection:
+    statement = select(Connection).where(Connection.id == connection_id, *owner_predicates(caller))
+    if for_update:
+        statement = statement.with_for_update()
+    result = await session.execute(statement)
     connection = result.scalar_one_or_none()
     if connection is None:
         raise NotFound("connection not found")
@@ -223,6 +272,25 @@ async def list_connections(session: AsyncSession, caller: Caller) -> list[Connec
     return list(result.scalars().all())
 
 
+async def list_credentials(session: AsyncSession, caller: Caller) -> list[tuple[Credential, Connection]]:
+    """List reusable credential metadata for active source connections owned by the caller."""
+    require_scope(caller, "connections:read")
+    result = await session.execute(
+        select(Credential, Connection)
+        .join(Connection, Connection.id == Credential.connection_id)
+        .where(
+            Credential.tenant_id == caller.tenant_id,
+            Credential.owner_user_id == require_personal_owner(caller),
+            Credential.quarantine_reason.is_(None),
+            Credential.aad_version == 2,
+            Connection.status == "active",
+            *owner_predicates(caller),
+        )
+        .order_by(Connection.slug, Credential.field_name, Credential.created_at, Credential.id)
+    )
+    return [(credential, connection) for credential, connection in result.all()]
+
+
 async def update_connection(
     session: AsyncSession,
     caller: Caller,
@@ -237,7 +305,7 @@ async def update_connection(
     status: str | None = None,
 ) -> Connection:
     require_scope(caller, "connections:manage")
-    connection = await get_connection(session, caller, connection_id)
+    connection = await get_connection(session, caller, connection_id, for_update=True)
     cls = registry[connection.kind]
     if config is not None or secrets:
         supplied_secrets = secrets or {}
@@ -281,7 +349,7 @@ async def rotate_secret(
 ) -> Connection:
     """Store a new credential for one secret field; the old credential row is kept for audit."""
     require_scope(caller, "connections:manage")
-    connection = await get_connection(session, caller, connection_id)
+    connection = await get_connection(session, caller, connection_id, for_update=True)
     cls = registry[connection.kind]
     if field not in secret_fields(cls):
         raise ConfigError(f"{field!r} is not a declared secret field of {connection.kind}")

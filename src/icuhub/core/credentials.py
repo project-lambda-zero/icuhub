@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from icuhub.kit.types import SecretRef
 from icuhub.storage.db import session_scope
-from icuhub.storage.models import Credential
+from icuhub.storage.models import Connection, Credential
 
 __all__ = [
     "CredentialBroker",
@@ -403,6 +403,64 @@ class CredentialBroker:
             async with session_scope(tenant_id, user_id=owner_user_id, engine=self._engine) as owned:
                 owned.add(credential)
         return self._reference(credential_id)
+
+    async def copy(
+        self,
+        tenant_id: uuid.UUID,
+        credential_id: uuid.UUID,
+        *,
+        owner_user_id: uuid.UUID,
+        connection_id: uuid.UUID,
+        field_name: str,
+        allowed_source_connection_ids: tuple[uuid.UUID, ...] | None,
+        session: AsyncSession,
+    ) -> SecretRef:
+        """Copy an active source credential into a fresh target connection/field binding."""
+        statement = (
+            select(Credential)
+            .join(Connection, Connection.id == Credential.connection_id)
+            .where(
+                Credential.id == credential_id,
+                Credential.tenant_id == tenant_id,
+                Credential.owner_user_id == owner_user_id,
+                Credential.quarantine_reason.is_(None),
+                Credential.aad_version == 2,
+                Connection.tenant_id == tenant_id,
+                Connection.owner_user_id == owner_user_id,
+                Connection.status == "active",
+                Connection.quarantine_reason.is_(None),
+            )
+        )
+        if allowed_source_connection_ids is not None:
+            statement = statement.where(Connection.id.in_(allowed_source_connection_ids))
+        result = await session.execute(statement.with_for_update())
+        source = result.scalar_one_or_none()
+        if source is None or source.connection_id is None or source.field_name is None:
+            raise CredentialNotFound("Credential not found")
+        aad = _credential_associated_data(
+            tenant_id,
+            owner_user_id,
+            source.connection_id,
+            source.field_name,
+            source.id,
+            source.kek_id,
+        )
+        dek = await self._kek.unwrap(
+            source.dek_wrapped,
+            tenant_id=tenant_id,
+            kek_id=source.kek_id,
+            aad=aad,
+        )
+        secret = _decrypt_aes(dek, source.nonce, source.ciphertext, aad)
+        return await self.store(
+            tenant_id,
+            source.name,
+            secret,
+            owner_user_id=owner_user_id,
+            connection_id=connection_id,
+            field_name=field_name,
+            session=session,
+        )
 
     async def resolve(
         self,

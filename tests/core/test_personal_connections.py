@@ -146,6 +146,107 @@ def test_owner_can_crud_open_and_rebind_runtime_connection(tmp_path: Any) -> Non
     asyncio.run(scenario())
 
 
+def test_concurrent_different_field_rotation_and_update_preserve_both_refs(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        services = make_services(vendor_transport({"issues": [], "findings": []}), tmp_path / "kek")
+        tenant_id = uuid.uuid4()
+        caller = caller_for(tenant_id)
+        assert caller.user_id is not None
+        async with session_scope(tenant_id, user_id=caller.user_id) as session:
+            session.add(Tenant(id=tenant_id, slug=f"t-{tenant_id.hex[:8]}", display_name="Concurrent secrets"))
+            await ensure_end_user(session, tenant_id)
+            connection = await create_connection(
+                session,
+                caller,
+                kind="smtp",
+                slug="concurrent-secrets",
+                display_name="Concurrent secrets",
+                config={"host": "smtp.example.test", "from_address": "sender@example.test"},
+                secrets={"username": "old-username", "password": "old-password"},
+                registry=REGISTRY,
+                broker=services.broker,
+            )
+            connection_id = connection.id
+            initial_refs = {field: connection.config_json[field]["ref"] for field in ("username", "password")}
+
+        username_started = asyncio.Event()
+        password_started = asyncio.Event()
+        release_username = asyncio.Event()
+        original_store = services.broker.store
+
+        async def controlled_store(tenant: uuid.UUID, name: str, secret: bytes, **kwargs: Any) -> SecretRef:
+            if secret == b"new-username":
+                username_started.set()
+                await release_username.wait()
+            elif secret == b"new-password":
+                password_started.set()
+            return await original_store(tenant, name, secret, **kwargs)
+
+        monkeypatch.setattr(services.broker, "store", controlled_store)
+
+        async def rotate_username() -> None:
+            async with session_scope(tenant_id, user_id=caller.user_id) as session:
+                await rotate_secret(
+                    session,
+                    caller,
+                    connection_id,
+                    "username",
+                    "new-username",
+                    registry=REGISTRY,
+                    broker=services.broker,
+                )
+
+        async def update_password() -> None:
+            async with session_scope(tenant_id, user_id=caller.user_id) as session:
+                await update_connection(
+                    session,
+                    caller,
+                    connection_id,
+                    registry=REGISTRY,
+                    broker=services.broker,
+                    secrets={"password": "new-password"},
+                )
+
+        rotation_task = asyncio.create_task(rotate_username())
+        await asyncio.wait_for(username_started.wait(), timeout=2)
+        update_task = asyncio.create_task(update_password())
+        password_entered_before_release = False
+        try:
+            await asyncio.wait_for(password_started.wait(), timeout=0.25)
+            password_entered_before_release = True
+        except TimeoutError:
+            pass
+        finally:
+            release_username.set()
+        await asyncio.wait_for(asyncio.gather(rotation_task, update_task), timeout=5)
+        assert password_entered_before_release is False
+
+        async with admin_session() as session:
+            current = await session.get(Connection, connection_id)
+            assert current is not None
+            final_refs = {field: current.config_json[field]["ref"] for field in ("username", "password")}
+            assert final_refs["username"] != initial_refs["username"]
+            assert final_refs["password"] != initial_refs["password"]
+            credential_ids = {uuid.UUID(ref.removeprefix("cred:")) for ref in final_refs.values()}
+            rows = (await session.execute(select(Credential).where(Credential.id.in_(credential_ids)))).scalars().all()
+            assert {row.field_name for row in rows} == {"username", "password"}
+            assert all(row.connection_id == connection_id for row in rows)
+            for field, expected in (("username", b"new-username"), ("password", b"new-password")):
+                secret = await services.broker.resolve(
+                    tenant_id,
+                    SecretRef(ref=final_refs[field]),
+                    owner_user_id=caller.user_id,
+                    connection_id=connection_id,
+                    field_name=field,
+                    session=session,
+                )
+                assert secret == expected
+
+    asyncio.run(scenario())
+
+
 def test_owner_map_insert_failure_rolls_back_connection(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

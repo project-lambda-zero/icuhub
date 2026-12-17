@@ -228,10 +228,19 @@ class JiraCloudConfig(JiraConfig):
     base_url: str = "https://api.atlassian.com"
     auth_method: Literal["basic", "oauth2_3lo", "bearer"] = "basic"
     account_email: str | None = None
-    api_token: SecretRef | None = None
-    access_token: SecretRef | None = None
+    api_token: SecretRef | None = Field(
+        default=None,
+        json_schema_extra={"x-required-when": {"field": "auth_method", "equals": "basic"}},
+    )
+    access_token: SecretRef | None = Field(
+        default=None,
+        json_schema_extra={"x-required-when": {"field": "auth_method", "equals": "bearer"}},
+    )
     client_id: str | None = None
-    client_secret: SecretRef | None = None
+    client_secret: SecretRef | None = Field(
+        default=None,
+        json_schema_extra={"x-required-when": {"field": "auth_method", "equals": "oauth2_3lo"}},
+    )
     cloud_id: str | None = None
 
     @model_validator(mode="after")

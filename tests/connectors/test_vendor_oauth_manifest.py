@@ -54,6 +54,26 @@ def test_jira_refresh_token_is_not_generic_enrollment_input() -> None:
     assert config.base_url == "https://api.atlassian.com"
 
 
+def test_jira_conditional_secrets_are_described_on_outer_fields() -> None:
+    expected = {
+        "api_token": {"field": "auth_method", "equals": "basic"},
+        "access_token": {"field": "auth_method", "equals": "bearer"},
+        "client_secret": {"field": "auth_method", "equals": "oauth2_3lo"},
+    }
+    schemas = [
+        _manifest("jira_cloud")["config_schema"],
+        JiraCloudConfig.model_json_schema(),
+    ]
+    for schema in schemas:
+        properties = schema["properties"]
+        assert {name for name, field in properties.items() if "x-required-when" in field} == set(expected)
+        for name, condition in expected.items():
+            field_schema = properties[name]
+            assert field_schema["x-required-when"] == condition
+            assert "title" not in field_schema
+            assert "description" not in field_schema
+
+
 def test_gitlab_static_bearer_is_not_interactive_enrollment() -> None:
     schema = _manifest("gitlab")["config_schema"]
     assert "oauth2_authorization_code" in schema["properties"]["auth_method"]["enum"]
