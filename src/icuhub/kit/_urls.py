@@ -16,6 +16,7 @@ __all__ = [
     "Origin",
     "normalize_base_url",
     "normalize_host",
+    "is_loopback_host",
     "origin_of",
     "require_https",
     "resolve_request_url",
@@ -108,12 +109,12 @@ def _origin(url: str, error: type[ConnectorError]) -> Origin:
 def _check_scheme(origin: Origin, error: type[ConnectorError], *, allow_plain_http_loopback: bool) -> None:
     if origin.scheme == "https":
         return
-    if allow_plain_http_loopback and _is_loopback_host(origin.host):
+    if allow_plain_http_loopback and is_loopback_host(origin.host):
         return
     raise error("plain http is allowed only for loopback hosts when allow_plain_http_loopback is set")
 
 
-def _is_loopback_host(host: str) -> bool:
+def is_loopback_host(host: str) -> bool:
     if host in _LOOPBACK_HOSTS:
         return True
     try:

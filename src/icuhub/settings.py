@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from icuhub.kit._urls import is_loopback_host
 from icuhub.kit.types import SecretRef
 
 __all__ = ["ENV_PREFIX", "Settings", "get_settings"]
@@ -119,6 +120,27 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def _complete_selected_local_configuration(self) -> Settings:
+        base = self.public_base_url or self.consumer_oauth_issuer or self.oidc_browser_redirect_uri
+        browser_flow = (
+            self.local_auth_enabled
+            or self.signup_enabled
+            or self.recovery_enabled
+            or self.consumer_oauth_enabled
+            or self.oidc_browser_client_id is not None
+        )
+        if browser_flow and self.aila_origin is not None and base:
+            hub = urlsplit(base)
+            aila = urlsplit(self.aila_origin)
+            same_site_loopback_http = (
+                hub.scheme == "http"
+                and aila.scheme == "http"
+                and is_loopback_host(hub.hostname or "")
+                and aila.hostname == hub.hostname
+            )
+            if hub.scheme == "http" and not same_site_loopback_http:
+                raise ValueError(
+                    "cross-site HTTP AILA browser flows require HTTPS or a same-origin/same-site reverse proxy"
+                )
         browser_values = (
             self.oidc_browser_authorization_url,
             self.oidc_browser_token_url,
@@ -138,13 +160,16 @@ class Settings(BaseModel):
             ):
                 parsed = urlsplit(endpoint or "")
                 if (
-                    parsed.scheme != "https"
+                    parsed.scheme not in {"https", "http"}
+                    or (parsed.scheme == "http" and not is_loopback_host(parsed.hostname or ""))
                     or not parsed.hostname
                     or parsed.username is not None
                     or parsed.password is not None
                     or parsed.fragment
                 ):
-                    raise ValueError("enterprise browser OIDC endpoints must be exact HTTPS URLs")
+                    raise ValueError(
+                        "enterprise browser OIDC endpoints must be exact HTTPS URLs or loopback HTTP URLs"
+                    )
             if (
                 not self.oidc_browser_scopes
                 or len(set(self.oidc_browser_scopes)) != len(self.oidc_browser_scopes)
@@ -163,12 +188,13 @@ class Settings(BaseModel):
             )
             if smtp_incomplete or not self.public_base_url:
                 raise ValueError(
-                    "local modes require an HTTPS ICUHUB public base URL; "
+                    "local modes require an HTTPS ICUHUB public base URL or loopback HTTP origin; "
                     "signup and recovery also require deployment SMTP"
                 )
             parsed = urlsplit(self.public_base_url)
             if (
-                parsed.scheme != "https"
+                parsed.scheme not in {"https", "http"}
+                or (parsed.scheme == "http" and not is_loopback_host(parsed.hostname or ""))
                 or not parsed.hostname
                 or parsed.username is not None
                 or parsed.password is not None
@@ -176,7 +202,9 @@ class Settings(BaseModel):
                 or parsed.query
                 or parsed.fragment
             ):
-                raise ValueError("local authentication requires an exact HTTPS ICUHUB public base URL")
+                raise ValueError(
+                    "local authentication requires an exact HTTPS ICUHUB public base URL or loopback HTTP origin"
+                )
         return self
 
     @field_validator("aila_origin")
@@ -195,7 +223,7 @@ class Settings(BaseModel):
             or parsed.fragment
         ):
             raise ValueError("AILA origin must be an exact HTTP(S) origin without credentials, path, query, or fragment")
-        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        if parsed.scheme == "http" and not is_loopback_host(parsed.hostname or ""):
             raise ValueError("plain HTTP AILA origins are limited to loopback development hosts")
         return value.rstrip("/")
 

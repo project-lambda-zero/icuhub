@@ -21,7 +21,7 @@ from icuhub.core.vendor_oauth import refresh_coordinator_for_session
 from icuhub.kit.auth import RefreshCoordinator
 from icuhub.kit.connector import Connector, build_context
 from icuhub.kit.errors import ConfigError, NotFound, PermissionDenied
-from icuhub.kit.http import build_http
+from icuhub.kit.http import EgressPolicy, build_http
 from icuhub.kit.source import SOURCE_ARCHIVE_OPERATION, SourceArchive, SourceArchiveRequest
 from icuhub.kit.types import HealthReport, SecretRef, Target
 from icuhub.storage.models import Connection, PolicyRule
@@ -154,6 +154,7 @@ class ConnectorRuntime:
                 auth,
                 transport=self._transport,
                 limiter=self._limiter_for(connection, cls),
+                egress_policy=EgressPolicy(private_hosts=getattr(config, "private_hosts", ())),
                 extra_hosts=tuple(getattr(config, "extra_hosts", ()) or ()),
                 client_cert_pem=cert_pem,
                 client_key_pem=key_pem,

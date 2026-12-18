@@ -74,6 +74,7 @@ class ConsumerAuthorizationRow:
     browser_session_hash: str | None
     browser_session_expires_at: datetime | None
     selected_connection_ids: tuple[uuid.UUID, ...] | None
+    grant_id: uuid.UUID | None
     code_hash: str | None
     created_at: datetime
     expires_at: datetime
@@ -194,6 +195,7 @@ def _authorization(row: dict[str, Any]) -> ConsumerAuthorizationRow:
         browser_session_hash=row["browser_session_hash"],
         browser_session_expires_at=row["browser_session_expires_at"],
         selected_connection_ids=None if selected is None else tuple(uuid.UUID(str(value)) for value in selected),
+        grant_id=row["grant_id"],
         code_hash=row["code_hash"],
         created_at=row["created_at"],
         expires_at=row["expires_at"],
@@ -473,6 +475,8 @@ async def approve_authorization(
     connection_ids: tuple[uuid.UUID, ...],
     approved_at: datetime,
     code_expires_at: datetime,
+    grant_id: uuid.UUID,
+    grant_expires_at: datetime,
     *,
     session: AsyncSession | None = None,
     engine: AsyncEngine | None = None,
@@ -482,7 +486,7 @@ async def approve_authorization(
             current,
             "SELECT * FROM icuhub_consumer_authorization_approve("
             ":request_id, :user_id, :consent_hash, :state_hash, :code_hash, "
-            ":connection_ids, :approved_at, :code_expires_at)",
+            ":connection_ids, :approved_at, :code_expires_at, :grant_id, :grant_expires_at)",
             {
                 "request_id": request_id,
                 "user_id": user_id,
@@ -492,6 +496,8 @@ async def approve_authorization(
                 "connection_ids": list(connection_ids),
                 "approved_at": approved_at,
                 "code_expires_at": code_expires_at,
+                "grant_id": grant_id,
+                "grant_expires_at": grant_expires_at,
             },
         )
     return str(rows[0]["redirect_uri"]) if rows else None
@@ -529,8 +535,6 @@ async def exchange_code(
     client_id: str,
     redirect_uri: str,
     pkce_challenge: str,
-    grant_id: uuid.UUID,
-    grant_expires_at: datetime,
     jti_hash: str,
     audience: str,
     scopes: tuple[str, ...],
@@ -543,15 +547,13 @@ async def exchange_code(
     rows = await _rows(
         session,
         "SELECT * FROM icuhub_consumer_exchange_code("
-        ":code_hash, :client_id, :redirect_uri, :challenge, :grant_id, :grant_expires_at, "
+        ":code_hash, :client_id, :redirect_uri, :challenge, "
         ":jti_hash, :audience, :scopes, :issued_at, :not_before, :expires_at, :now)",
         {
             "code_hash": code_hash,
             "client_id": client_id,
             "redirect_uri": redirect_uri,
             "challenge": pkce_challenge,
-            "grant_id": grant_id,
-            "grant_expires_at": grant_expires_at,
             "jti_hash": jti_hash,
             "audience": audience,
             "scopes": list(scopes),

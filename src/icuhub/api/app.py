@@ -101,7 +101,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="icuhub",
-        version="0.1.0",
+        version="0.0.4",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -113,7 +113,7 @@ def create_app() -> FastAPI:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=[aila_origin],
-            allow_credentials=False,
+            allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=[
                 "Authorization",

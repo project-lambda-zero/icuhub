@@ -55,7 +55,7 @@ flowchart LR
 | F-002 | AILA agents (through AILA MCP client) | icuhub-api `/mcp` | HTTPS (MCP Streamable HTTP) | 443 / 8080 | Fresh single-use consumer JWT (`aud=icuhub-mcp`) on every HTTP request; no OIDC/API-key fallback | Per-user tool discovery and calls constrained by grant selection, scopes, connection filters, and policy | `POST https://icuhub.acme.internal/mcp` `{"method":"tools/call","params":{"name":"f5-prod.block",...}}` |
 | F-003 | Posture management console | icuhub-api | HTTPS (REST) | 443 / 8080 | Direct OIDC user or service-account credential with tenant/owner/policy enforcement; delegated consumer tokens are rejected for findings | Pull findings; ticket writes use the scoped action flow F-001 | `GET /v1/findings?connection_id=<uuid>` |
 | F-004 | Other enterprise hubs | icuhub-api | HTTPS (REST) | 443 / 8080 | Consumer delegated JWT for personal access; no shared-connection fallback | Only routes and selected connections allowed by `connections:read`, `operations:execute`, `actions:execute`, or explicitly granted `connections:manage`, plus policy. Direct-only admin, findings, and approval routes are excluded. | `GET /v1/connections` |
-| F-005 | Real users through AILA Settings or ICUHUB consent | icuhub-api personal REST / OAuth UI | HTTPS | 443 | Verified external OIDC user JWT; bootstrap required before personal work | Manage only owned connections, read manifests, approve consumer grants, and enroll vendor OAuth | `GET /v1/connectors/jira_cloud/manifest`; `POST /v1/connections` |
+| F-005 | Real users through AILA Settings or ICUHUB consent | icuhub-api personal REST / OAuth UI | HTTPS | 443 | Anonymous for static connector summaries/manifests; verified external OIDC user JWT and bootstrap required before personal work | Manage only owned connections, browse static manifests, approve consumer grants, and enroll vendor OAuth | `GET /v1/connectors/jira_cloud/manifest`; `POST /v1/connections` |
 | F-006 | Approvers (browser with direct OIDC) | icuhub-api `/v1/approvals` | HTTPS | 443 | Direct OIDC user or appropriately roled service identity with current database role/group; delegated consumer identity is rejected | Approve / reject actions; self-approval and policy checks remain enforced | `POST /v1/approvals/apr_01JC9/decision` |
 | F-007 | AILA / posture console / other hubs (subscribers) | Apache Kafka (ADR-0005) | Kafka TLS | 9093 *(listener port is deployment-defined, confirm)* | SASL/SCRAM or mTLS | Subscribe to `icuhub.*` topics | Subscribe `icuhub.scm.change_request.opened` |
 | F-008 | AILA backend | icuhub-api `/oauth/token`, `/v1/consumer/token`, `/v1/consumer/grants/*`, `/oauth/revoke` | HTTPS (form-encoded OAuth) | 443 / 8080 | Confidential-client HTTP Basic; S256 PKCE and exact redirect at initial code exchange | Exchange codes, renew single-use API/MCP tokens from an offline grant, inspect or revoke grants/tokens; no refresh token is returned | `POST /v1/consumer/token` with `grant_id`, `audience`, and optional narrowed `scope` |
@@ -223,9 +223,10 @@ All initiated by `icuhub-worker` (scheduled pulls, approved actions) or `icuhub-
 FQDN-based egress for SaaS vendors needs a CNI that supports FQDN policies or narrow, operator-maintained destination
 CIDRs; plain Kubernetes NetworkPolicy is IP/CIDR only. Application egress independently resolves and validates every
 DNS answer and pins the connection to those addresses. A private DNS name also needs an exact `private_hosts` exception
-in trusted runtime wiring; no process environment key supplies it. A literal approved private-IP base URL receives only
-that host's exception. Loopback and plain HTTP development have separate exact-host controls. NetworkPolicy never
-substitutes for these application checks.
+in connection configuration where the connector manifest exposes that field, including Archer. Stock `ConnectorRuntime`
+applies the exception to that connection; no process environment key supplies it. A literal approved private-IP base URL
+receives only that host's exception. Loopback and plain HTTP development have separate exact-host controls. NetworkPolicy
+never substitutes for these application checks.
 
 ## 9. Firewall request template (example rows)
 

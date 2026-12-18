@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import os
 import secrets
+import ssl
 import time
 import uuid
 from datetime import UTC, datetime
@@ -19,7 +21,11 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 
-from icuhub.api.browser import ENTERPRISE_BROWSER_COOKIE_NAME, browser_headers
+from icuhub.api.browser import (
+    ENTERPRISE_BROWSER_COOKIE_NAME,
+    browser_cookie_policy,
+    browser_headers,
+)
 from icuhub.api.consumer_auth import get_consumer_oauth_service
 from icuhub.core.auth_types import Caller
 from icuhub.core.consumer_oauth import ConsumerOAuthError, ConsumerOAuthService
@@ -38,6 +44,15 @@ __all__ = [
 
 router = APIRouter(tags=["enterprise-browser-oidc"], include_in_schema=False)
 _JWKS_TTL_SECONDS = 300.0
+
+
+def _tls_trust() -> ssl.SSLContext | bool:
+    """Honor explicit Python CA settings while leaving proxy environment disabled."""
+    cafile = os.environ.get("SSL_CERT_FILE")
+    capath = os.environ.get("SSL_CERT_DIR")
+    if cafile or capath:
+        return ssl.create_default_context(cafile=cafile or None, capath=capath or None)
+    return True
 
 
 class EnterpriseOidcError(Exception):
@@ -121,6 +136,7 @@ class EnterpriseOidcBrowserService:
             async with httpx2.AsyncClient(
                 timeout=httpx2.Timeout(self.settings.oidc_browser_timeout_seconds),
                 follow_redirects=False,
+                verify=_tls_trust(),
                 trust_env=False,
                 transport=self._transport,
             ) as client:
@@ -157,6 +173,7 @@ class EnterpriseOidcBrowserService:
             async with httpx2.AsyncClient(
                 timeout=httpx2.Timeout(self.settings.oidc_browser_timeout_seconds),
                 follow_redirects=False,
+                verify=_tls_trust(),
                 trust_env=False,
                 transport=self._transport,
             ) as client:
@@ -316,13 +333,14 @@ async def callback(
             status_code=303,
             headers=browser_headers(),
         )
+        policy = browser_cookie_policy(request)
         response.set_cookie(
-            ENTERPRISE_BROWSER_COOKIE_NAME,
+            policy.name(ENTERPRISE_BROWSER_COOKIE_NAME),
             token,
             path="/",
-            secure=True,
+            secure=policy.secure,
             httponly=True,
-            samesite="lax",
+            samesite=policy.same_site.lower(),
             expires=expires_at,
         )
         return response

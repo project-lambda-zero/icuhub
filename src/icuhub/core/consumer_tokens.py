@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from authlib.jose import JsonWebKey, JsonWebToken
 from authlib.jose.errors import JoseError
 
+from icuhub.kit._urls import is_loopback_host
 from icuhub.settings import Settings
 
 __all__ = [
@@ -66,14 +67,17 @@ class ConsumerOAuthConfig:
         except ValueError as exc:
             raise ConsumerOAuthConfigurationError("consumer OAuth issuer is invalid") from exc
         if (
-            parsed.scheme != "https"
+            parsed.scheme not in {"https", "http"}
+            or (parsed.scheme == "http" and not is_loopback_host(parsed.hostname or ""))
             or not parsed.hostname
             or parsed.username is not None
             or parsed.password is not None
             or parsed.query
             or parsed.fragment
         ):
-            raise ConsumerOAuthConfigurationError("consumer OAuth issuer must be an absolute HTTPS URL")
+            raise ConsumerOAuthConfigurationError(
+                "consumer OAuth issuer must be an absolute HTTPS URL or loopback HTTP URL"
+            )
         object.__setattr__(self, "issuer", issuer)
         if not 1 <= self.token_ttl_seconds <= 300:
             raise ConsumerOAuthConfigurationError("consumer access-token TTL must be between 1 and 300 seconds")

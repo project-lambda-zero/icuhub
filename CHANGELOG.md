@@ -90,6 +90,77 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Archer action planning permits only declared authentication and read-only POST endpoints, and cached clients no longer retain the planning facade into apply.
 - One-shot test scenarios dispose per-loop database pools before loop shutdown, preventing connection exhaustion across the offline suite.
 
+## [0.0.7] - 2026-12-17 -- Scoped reusable credentials and Jira form metadata
+
+### Added
+
+- Added `GET /v1/credentials`, a metadata-only catalog of reusable credentials limited to the caller's owner scope, active source connections, and selected consumer grant.
+- Connection creation now accepts `credential_ids` for existing credential selection and `secret_names` for named inline secret creation.
+- Jira Cloud schema metadata now declares conditional access token, API token, and client secret requirements through `x-required-when` for the selected authentication method.
+
+### Changed
+
+- Existing credentials are copied atomically by re-encrypting the source value under a fresh target connection and field binding. Active source ownership and consumer grant selection are enforced during the copy.
+- Connection mutation reads and credential-copy source reads now take row locks, serializing conflicting credential and connection changes.
+
+### Upgrade notes
+
+- No database migration is required. Restart the API and workers with matching 0.0.7 code before using reusable credential selection.
+
+## [0.0.6] - 2026-12-17 -- Archer search fallback and durable consent grants
+
+### Added
+
+- Archer connection configuration now accepts `report_ids`, mapping positive level IDs to saved report IDs for empty ad-hoc search fallback, and `private_hosts`, applying exact per-connection private-DNS egress exceptions through the stock runtime.
+
+### Fixed
+
+- Archer SOAP searches now treat missing result elements as empty and parse escaped XML record payloads. Malformed nonempty results still fail closed instead of triggering saved-report fallback.
+- Consent approval and code exchange now bind only active, unquarantined, owner-matched personal connections.
+- Migration `0015_personal_owner_map_runtime_insert` widens `alembic_version.version_num` to 128 characters before storing its revision, while retaining the least-privilege runtime owner-map insert grant.
+- Migration `0016_consent_grant_bindings` persists a pending grant and its selected connection bindings at consent approval, activates that exact grant only during code exchange, and removes unconsumed pending grants during authorization cleanup.
+
+### Upgrade notes
+
+- Stop the API and workers, then run `python -m icuhub migrate --to head` with the migration database role before starting the matching 0.0.6 services. This applies the 0015 version-column widening and the 0016 consent grant lifecycle contract. Do not mix old and new workers across the migration boundary.
+- Configure Archer `report_ids` and `private_hosts` in the connection `config` object as described in `README.md`. There is no `ICUHUB_PRIVATE_HOSTS` environment variable.
+
+## [0.0.5] - 2026-12-16 -- atomic personal connection ownership and runtime privileges
+
+### Fixed
+
+- Personal connection creation now writes `personal_connection_owner_map` atomically with the connection and rolls back both on failure.
+- Migration `0015_personal_owner_map_runtime_insert` grants `icuhub_app` only the `INSERT` privilege required for owner-map creation; list and delete continue through the connection with foreign-key cascade cleanup.
+
+## [0.0.4] - 2026-12-15 -- loopback testbed and private-CA browser transport
+
+### Changed
+
+- Local account, enterprise browser OIDC endpoint, consumer OAuth issuer, and consumer callback validation now accepts explicit loopback HTTP URLs for testbeds. Non-loopback HTTP URLs remain rejected.
+- Negotiated AILA JSON on same-host loopback HTTP across different ports uses `SameSite=Lax` cookies without `Secure`; the non-Secure names omit the Secure-only `__Host-` prefix. Exact-origin credentialed CORS and Origin/CSRF checks are unchanged. Hosted HTML remains `SameSite=Lax`, and same-host HTTPS across ports now uses Lax with `Secure`.
+- Cross-site HTTPS AILA JSON retains `SameSite=None; Secure`. Cross-site HTTP browser flows fail with an actionable HTTPS or same-origin/same-site reverse-proxy requirement instead of emitting cookies browsers reject.
+- Enterprise OIDC JWKS and token clients honor `SSL_CERT_FILE` and `SSL_CERT_DIR` for private-CA HTTPS while proxy environment use remains disabled. Certificate verification remains enabled.
+
+## [0.0.3] - 2026-12-15 -- anonymous static connector discovery
+
+### Changed
+
+- Static `GET /v1/connectors` and `GET /v1/connectors/{kind}/manifest` requests are anonymously readable so AILA can render the live connector catalog and manifest-driven forms before account linking or reauthorization.
+- Personal connections, credentials, secrets, mutations, tokens, vendor enrollment, and operation execution remain authenticated and authorized; anonymous discovery exposes only generated static connector metadata.
+
+## [0.0.2] - 2026-12-15 -- AILA-rendered local account and consent
+
+### Added
+
+- Existing authorization and local-account routes now support credentialed JSON content negotiation and bounded JSON object request bodies for authentication requirements, form capabilities and CSRF, login, signup, verification, recovery, consent, and final registered callback delivery. AILA can render the complete manual flow without hosted HTML navigation or a second credential-verification path.
+- Verification and recovery emails target AILA settings with fragment-carried one-time capabilities when an AILA origin is configured; hosted fragment links remain available otherwise.
+- D22 and ADR-0023 record the approved exact-origin AILA account and consent integration.
+
+### Changed
+
+- Exact AILA-origin CORS now permits credentials. JSON account and consent POSTs require the configured AILA Origin, while hosted HTML POSTs retain the ICUHUB public-origin requirement.
+- Cross-origin AILA JSON responses use `SameSite=None; Secure` for session, CSRF, and form cookies; hosted HTML responses always retain `SameSite=Lax`, including deployments with a cross-origin AILA integration.
+
 ## [0.0.1] - 2026-11-05 -- design documents and repository setup
 
 ### Added

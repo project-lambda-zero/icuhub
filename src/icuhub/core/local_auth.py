@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 import httpx2
@@ -55,6 +55,7 @@ __all__ = [
     "LocalPasswordRejectedError",
     "LocalPrincipal",
     "PasswordBreachChecker",
+    "browser_cookie_name",
     "browser_session_cookie",
     "clear_browser_session_cookie",
     "normalize_email",
@@ -276,14 +277,23 @@ class DeploymentSmtpMailer:
             password=password,
             timeout_s=settings.smtp_timeout_seconds,
         )
-        base_url = settings.public_base_url.rstrip("/")
-        path = "verify" if purpose == "verification" else "recover/confirm"
         subject = "Verify your ICUHUB account" if purpose == "verification" else "Recover your ICUHUB account"
         action = "verification" if purpose == "verification" else "recovery"
-        # Fragments do not transit HTTP request targets or AILA; the page posts the capability to ICUHUB.
-        link = f"{base_url}/auth/{path}#token={token}&request_id={request_id}"
+        # Fragments stay out of HTTP request targets; the AILA or hosted page posts the capability to ICUHUB.
+        if settings.aila_origin is not None:
+            auth_action = "verify" if purpose == "verification" else "recover"
+            link = (
+                f"{settings.aila_origin}/?settings=icuhub&icuhub_auth={auth_action}"
+                f"#token={token}&request_id={request_id}"
+            )
+            destination = "AILA"
+        else:
+            base_url = settings.public_base_url.rstrip("/")
+            path = "verify" if purpose == "verification" else "recover/confirm"
+            link = f"{base_url}/auth/{path}#token={token}&request_id={request_id}"
+            destination = "ICUHUB"
         body = (
-            f"Open this ICUHUB page to complete {action}:\n\n{link}\n\n"
+            f"Open this {destination} page to complete {action}:\n\n{link}\n\n"
             f"This link expires at {expires_at.astimezone(UTC).isoformat()}."
         )
         message = build_message(settings.smtp_from, [email], subject, body)
@@ -395,20 +405,40 @@ def _browser_session(row: store.LocalBrowserSessionRow) -> LocalBrowserSession:
     )
 
 
-def browser_session_cookie(token: str, expires_at: datetime) -> str:
-    """Serialize the only accepted local browser cookie; no Domain, Secure, HttpOnly, Lax, Path=/."""
+def browser_cookie_name(name: str, *, secure: bool) -> str:
+    """Drop the Secure-only __Host- prefix only for explicit non-Secure loopback cookies."""
+    if not secure and name.startswith("__Host-"):
+        return name.removeprefix("__Host-")
+    return name
+
+
+def _validate_cookie_security(same_site: Literal["Lax", "None"], secure: bool) -> None:
+    if same_site == "None" and not secure:
+        raise ValueError("SameSite=None cookies require Secure; use HTTPS or a same-site connection")
+
+
+def browser_session_cookie(
+    token: str, expires_at: datetime, *, same_site: Literal["Lax", "None"] = "Lax", secure: bool = True
+) -> str:
+    """Serialize the local browser cookie with the deployment's SameSite and Secure policy."""
     _capability_hash("browser-session", token)
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         raise ValueError("invalid browser session token")
+    _validate_cookie_security(same_site, secure)
     expires = format_datetime(expires_at.astimezone(UTC), usegmt=True)
+    name = browser_cookie_name(BROWSER_SESSION_COOKIE_NAME, secure=secure)
+    secure_attribute = "; Secure" if secure else ""
     return (
-        f"{BROWSER_SESSION_COOKIE_NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Lax; Expires={expires}"
+        f"{name}={token}; Path=/{secure_attribute}; HttpOnly; SameSite={same_site}; Expires={expires}"
     )
 
 
-def clear_browser_session_cookie() -> str:
+def clear_browser_session_cookie(*, same_site: Literal["Lax", "None"] = "Lax", secure: bool = True) -> str:
+    _validate_cookie_security(same_site, secure)
+    name = browser_cookie_name(BROWSER_SESSION_COOKIE_NAME, secure=secure)
+    secure_attribute = "; Secure" if secure else ""
     return (
-        f"{BROWSER_SESSION_COOKIE_NAME}=; Path=/; Secure; HttpOnly; SameSite=Lax; "
+        f"{name}=; Path=/{secure_attribute}; HttpOnly; SameSite={same_site}; "
         "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"
     )
 
@@ -733,11 +763,19 @@ class LocalAuthService:
         return await store.revoke_browser_session(token_hash, self._now(), engine=self._engine)
 
     def require_exact_origin(self, origin: str | None) -> None:
-        """Require the exact configured ICUHUB Origin on every state-changing browser POST."""
+        """Require the exact configured ICUHUB Origin on hosted browser POSTs."""
         base = self.settings.public_base_url
         if not base:
             raise LocalAuthConfigurationError("ICUHUB public base URL is required for browser Origin checks")
         parsed = urlsplit(base)
         expected = f"{parsed.scheme}://{parsed.netloc}"
+        if origin is None or not hmac.compare_digest(origin, expected):
+            raise LocalCsrfError("browser request Origin validation failed")
+
+    def require_aila_origin(self, origin: str | None) -> None:
+        """Require the configured AILA Origin on content-negotiated JSON browser POSTs."""
+        expected = self.settings.aila_origin
+        if not expected:
+            raise LocalAuthConfigurationError("AILA browser Origin validation is not configured")
         if origin is None or not hmac.compare_digest(origin, expected):
             raise LocalCsrfError("browser request Origin validation failed")

@@ -20,20 +20,60 @@ def browser_app(monkeypatch: pytest.MonkeyPatch) -> Any:
     return app_module.create_app()
 
 
-def test_allowed_origin_get_and_options_receive_cors_headers(asgi: Any, browser_app: Any) -> None:
+def test_allowed_origin_get_and_json_options_receive_cors_headers(asgi: Any, browser_app: Any) -> None:
     call = asgi(browser_app)
 
     status, headers, _ = call("GET", "/healthz", {"Origin": ALLOWED_ORIGIN})
     assert status == 200
     assert headers["access-control-allow-origin"] == ALLOWED_ORIGIN
+    assert headers["access-control-allow-credentials"] == "true"
 
     status, headers, _ = call(
         "OPTIONS",
-        "/healthz",
-        {"Origin": ALLOWED_ORIGIN, "Access-Control-Request-Method": "GET"},
+        "/oauth/authorize",
+        {
+            "Origin": ALLOWED_ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
     )
     assert status == 200
     assert headers["access-control-allow-origin"] == ALLOWED_ORIGIN
+    assert headers["access-control-allow-credentials"] == "true"
+    assert "POST" in headers["access-control-allow-methods"]
+    assert "content-type" in headers["access-control-allow-headers"].lower()
+
+
+def test_http_localhost_origin_receives_exact_credentialed_cors(
+    monkeypatch: pytest.MonkeyPatch, asgi: Any
+) -> None:
+    origin = "http://localhost:3000"
+    configured = get_settings().model_copy(update={"aila_origin": origin})
+    monkeypatch.setattr(app_module, "get_settings", lambda: configured)
+    call = asgi(app_module.create_app())
+
+    status, headers, _ = call("GET", "/healthz", {"Origin": origin})
+    assert status == 200
+    assert headers["access-control-allow-origin"] == origin
+    assert headers["access-control-allow-credentials"] == "true"
+
+    status, headers, _ = call(
+        "OPTIONS",
+        "/auth/login",
+        {
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert status == 200
+    assert headers["access-control-allow-origin"] == origin
+    assert headers["access-control-allow-credentials"] == "true"
+    assert "POST" in headers["access-control-allow-methods"]
+
+    status, headers, _ = call("GET", "/healthz", {"Origin": "http://localhost:3001"})
+    assert status == 200
+    assert "access-control-allow-origin" not in headers
 
 
 def test_other_origin_and_normal_responses_are_not_cors_enabled(asgi: Any, browser_app: Any) -> None:

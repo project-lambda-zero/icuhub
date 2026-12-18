@@ -641,7 +641,11 @@
           }
         ],
         "default": null,
-        "writeOnly": true
+        "writeOnly": true,
+        "x-required-when": {
+          "field": "auth_method",
+          "equals": "bearer"
+        }
       },
       "account_email": {
         "anyOf": [
@@ -670,7 +674,11 @@
           }
         ],
         "default": null,
-        "writeOnly": true
+        "writeOnly": true,
+        "x-required-when": {
+          "field": "auth_method",
+          "equals": "basic"
+        }
       },
       "attachment_max_bytes": {
         "default": 16777216,
@@ -759,7 +767,11 @@
           }
         ],
         "default": null,
-        "writeOnly": true
+        "writeOnly": true,
+        "x-required-when": {
+          "field": "auth_method",
+          "equals": "oauth2_3lo"
+        }
       },
       "cloud_id": {
         "anyOf": [

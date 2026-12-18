@@ -380,9 +380,11 @@ def downgrade() -> None:
     for signature in reversed(_NEW_FUNCTIONS):
         op.execute(f"DROP FUNCTION IF EXISTS {signature}")
     op.execute("DROP TABLE IF EXISTS consumer_enterprise_request CASCADE")
-    op.execute("DROP CONSTRAINT ck_consumer_authorization_browser_session ON consumer_authorization_request")
-    op.execute("DROP CONSTRAINT ck_consumer_authorization_mode ON consumer_authorization_request")
-    op.execute("DROP CONSTRAINT ck_consumer_authorization_identity ON consumer_authorization_request")
+    op.drop_constraint(
+        "ck_consumer_authorization_browser_session", "consumer_authorization_request", type_="check"
+    )
+    op.drop_constraint("ck_consumer_authorization_mode", "consumer_authorization_request", type_="check")
+    op.drop_constraint("ck_consumer_authorization_identity", "consumer_authorization_request", type_="check")
     op.execute("ALTER TABLE consumer_authorization_request DROP COLUMN browser_session_expires_at")
     op.execute("ALTER TABLE consumer_authorization_request DROP COLUMN browser_session_hash")
     op.execute("ALTER TABLE consumer_authorization_request DROP COLUMN authorization_mode")

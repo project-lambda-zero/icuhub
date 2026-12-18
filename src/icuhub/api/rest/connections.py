@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Response
@@ -50,6 +51,8 @@ class ConnectionCreate(BaseModel):
     display_name: str = Field(min_length=1, max_length=200)
     config: dict[str, Any] = Field(default_factory=dict)
     secrets: dict[str, str] = Field(default_factory=dict)
+    credential_ids: dict[str, uuid.UUID] = Field(default_factory=dict)
+    secret_names: dict[str, str] = Field(default_factory=dict)
     egress_class: str = "vendor_tenant"
     allowed_operations: list[str] | None = None
 
@@ -124,6 +127,8 @@ async def create(
         secrets=body.secrets,
         registry=connector_registry(),
         broker=services.broker,
+        credential_ids=body.credential_ids,
+        secret_names=body.secret_names,
         egress_class=body.egress_class,
         allowed_operations=body.allowed_operations,
     )

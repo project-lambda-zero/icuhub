@@ -198,10 +198,34 @@ def test_local_modes_are_independent_and_selected_email_configuration_fails_clos
             smtp_from="icuhub@example.test",
             public_base_url="http://icuhub.example.test",
         )
+    loopback = Settings(
+        local_auth_enabled=True,
+        public_base_url="http://localhost:8000",
+        aila_origin="http://localhost:3000",
+    )
+    assert loopback.public_base_url == "http://localhost:8000"
+    assert loopback.aila_origin == "http://localhost:3000"
+    with pytest.raises(ValidationError, match="same-origin/same-site reverse proxy"):
+        Settings(
+            local_auth_enabled=True,
+            public_base_url="http://localhost:8000",
+            aila_origin="https://aila.example.test",
+        )
     with pytest.raises(ValidationError, match="maximum password length"):
         Settings(local_auth_password_min_length=20, local_auth_password_max_length=19)
     with pytest.raises(ValidationError, match="idle TTL"):
         Settings(local_auth_browser_session_ttl_seconds=300, local_auth_browser_idle_ttl_seconds=3600)
+
+
+def test_loopback_http_browser_cookies_drop_secure_and_host_prefix_only_for_lax() -> None:
+    cookie = browser_session_cookie("A" * 43, _NOW, secure=False)
+    assert cookie.startswith("icuhub_session=")
+    assert "__Host-" not in cookie and "Secure" not in cookie
+    assert "HttpOnly" in cookie and "SameSite=Lax" in cookie and "Domain=" not in cookie
+    cleared = clear_browser_session_cookie(secure=False)
+    assert cleared.startswith("icuhub_session=") and "Secure" not in cleared
+    with pytest.raises(ValueError, match="SameSite=None cookies require Secure"):
+        browser_session_cookie("A" * 43, _NOW, same_site="None", secure=False)
 
 
 def test_email_normalization_and_hibp_k_anonymity() -> None:
@@ -276,6 +300,23 @@ def test_deployment_mailer_uses_fragment_only_confirmation_links(
             email="alice@example.test", token=token, request_id=_REQUEST_ID, expires_at=_NOW
         )
         assert "/auth/verify#token=" + token + "&request_id=" + str(_REQUEST_ID) in captured["body"]
+
+        aila_mailer = DeploymentSmtpMailer(_settings(aila_origin="https://aila.example.test"))
+        await aila_mailer.send_verification(
+            email="alice@example.test", token=token, request_id=_REQUEST_ID, expires_at=_NOW
+        )
+        assert (
+            "https://aila.example.test/?settings=icuhub&icuhub_auth=verify"
+            f"#token={token}&request_id={_REQUEST_ID}"
+        ) in captured["body"]
+        await aila_mailer.send_recovery(
+            email="alice@example.test", token=token, request_id=_REQUEST_ID, expires_at=_NOW
+        )
+        assert (
+            "https://aila.example.test/?settings=icuhub&icuhub_auth=recover"
+            f"#token={token}&request_id={_REQUEST_ID}"
+        ) in captured["body"]
+        assert "/auth/recover/confirm" not in captured["body"]
 
     asyncio.run(scenario())
     assert captured["recipients"] == ["alice@example.test"]
@@ -716,6 +757,9 @@ def test_browser_cookie_csrf_rotation_revocation_and_idle_expiry(
         assert cookie.startswith(f"{BROWSER_SESSION_COOKIE_NAME}=")
         assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=Lax" in cookie and "Domain=" not in cookie
         assert "Max-Age=0" in clear_browser_session_cookie()
+        cross_origin_cookie = browser_session_cookie(issued.token, issued.session.expires_at, same_site="None")
+        assert "SameSite=None" in cross_origin_cookie and "Secure" in cross_origin_cookie
+        assert "SameSite=None" in clear_browser_session_cookie(same_site="None")
         with pytest.raises(LocalCsrfError, match="CSRF"):
             await service.authenticate_browser_session(issued.token, csrf_token="wrong", require_csrf=True)
         session = await service.authenticate_browser_session(

@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from icuhub.core.auth_types import Caller
 from icuhub.core.connections import (
@@ -145,6 +146,138 @@ def test_owner_can_crud_open_and_rebind_runtime_connection(tmp_path: Any) -> Non
     asyncio.run(scenario())
 
 
+def test_concurrent_different_field_rotation_and_update_preserve_both_refs(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        services = make_services(vendor_transport({"issues": [], "findings": []}), tmp_path / "kek")
+        tenant_id = uuid.uuid4()
+        caller = caller_for(tenant_id)
+        assert caller.user_id is not None
+        async with session_scope(tenant_id, user_id=caller.user_id) as session:
+            session.add(Tenant(id=tenant_id, slug=f"t-{tenant_id.hex[:8]}", display_name="Concurrent secrets"))
+            await ensure_end_user(session, tenant_id)
+            connection = await create_connection(
+                session,
+                caller,
+                kind="smtp",
+                slug="concurrent-secrets",
+                display_name="Concurrent secrets",
+                config={"host": "smtp.example.test", "from_address": "sender@example.test"},
+                secrets={"username": "old-username", "password": "old-password"},
+                registry=REGISTRY,
+                broker=services.broker,
+            )
+            connection_id = connection.id
+            initial_refs = {field: connection.config_json[field]["ref"] for field in ("username", "password")}
+
+        username_started = asyncio.Event()
+        password_started = asyncio.Event()
+        release_username = asyncio.Event()
+        original_store = services.broker.store
+
+        async def controlled_store(tenant: uuid.UUID, name: str, secret: bytes, **kwargs: Any) -> SecretRef:
+            if secret == b"new-username":
+                username_started.set()
+                await release_username.wait()
+            elif secret == b"new-password":
+                password_started.set()
+            return await original_store(tenant, name, secret, **kwargs)
+
+        monkeypatch.setattr(services.broker, "store", controlled_store)
+
+        async def rotate_username() -> None:
+            async with session_scope(tenant_id, user_id=caller.user_id) as session:
+                await rotate_secret(
+                    session,
+                    caller,
+                    connection_id,
+                    "username",
+                    "new-username",
+                    registry=REGISTRY,
+                    broker=services.broker,
+                )
+
+        async def update_password() -> None:
+            async with session_scope(tenant_id, user_id=caller.user_id) as session:
+                await update_connection(
+                    session,
+                    caller,
+                    connection_id,
+                    registry=REGISTRY,
+                    broker=services.broker,
+                    secrets={"password": "new-password"},
+                )
+
+        rotation_task = asyncio.create_task(rotate_username())
+        await asyncio.wait_for(username_started.wait(), timeout=2)
+        update_task = asyncio.create_task(update_password())
+        password_entered_before_release = False
+        try:
+            await asyncio.wait_for(password_started.wait(), timeout=0.25)
+            password_entered_before_release = True
+        except TimeoutError:
+            pass
+        finally:
+            release_username.set()
+        await asyncio.wait_for(asyncio.gather(rotation_task, update_task), timeout=5)
+        assert password_entered_before_release is False
+
+        async with admin_session() as session:
+            current = await session.get(Connection, connection_id)
+            assert current is not None
+            final_refs = {field: current.config_json[field]["ref"] for field in ("username", "password")}
+            assert final_refs["username"] != initial_refs["username"]
+            assert final_refs["password"] != initial_refs["password"]
+            credential_ids = {uuid.UUID(ref.removeprefix("cred:")) for ref in final_refs.values()}
+            rows = (await session.execute(select(Credential).where(Credential.id.in_(credential_ids)))).scalars().all()
+            assert {row.field_name for row in rows} == {"username", "password"}
+            assert all(row.connection_id == connection_id for row in rows)
+            for field, expected in (("username", b"new-username"), ("password", b"new-password")):
+                secret = await services.broker.resolve(
+                    tenant_id,
+                    SecretRef(ref=final_refs[field]),
+                    owner_user_id=caller.user_id,
+                    connection_id=connection_id,
+                    field_name=field,
+                    session=session,
+                )
+                assert secret == expected
+
+    asyncio.run(scenario())
+
+
+def test_owner_map_insert_failure_rolls_back_connection(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        state: dict[str, Any] = {"issues": [], "findings": []}
+        services = make_services(vendor_transport(state), tmp_path / "kek")
+        tenant_id = uuid.uuid4()
+
+        async with session_scope(tenant_id) as session:
+            session.add(Tenant(id=tenant_id, slug=f"t-{tenant_id.hex[:8]}", display_name="Rollback"))
+            await ensure_end_user(session, tenant_id)
+
+        original_execute = AsyncSession.execute
+
+        async def fail_owner_map_insert(self: AsyncSession, statement: Any, *args: Any, **kwargs: Any) -> Any:
+            if "INSERT INTO personal_connection_owner_map" in str(statement):
+                raise RuntimeError("forced owner-map insert failure")
+            return await original_execute(self, statement, *args, **kwargs)
+
+        monkeypatch.setattr(AsyncSession, "execute", fail_owner_map_insert)
+        with pytest.raises(RuntimeError, match="forced owner-map insert failure"):
+            async with session_scope(tenant_id) as session:
+                await new_connection(session, services, tenant_id, slug="rolled-back")
+
+        async with admin_session() as session:
+            assert await session.scalar(select(func.count(Connection.id))) == 0
+            assert await session.scalar(text("SELECT count(*) FROM personal_connection_owner_map")) == 0
+
+    asyncio.run(scenario())
+
+
 def test_service_account_cannot_create_or_execute_personal_connection(tmp_path: Any) -> None:
     async def scenario() -> None:
         state: dict[str, Any] = {"issues": [], "findings": []}
@@ -167,6 +300,65 @@ def test_service_account_cannot_create_or_execute_personal_connection(tmp_path: 
                     registry=REGISTRY,
                     broker=services.broker,
                 )
+
+    asyncio.run(scenario())
+
+
+def test_app_role_create_list_delete_and_owner_map_isolation(tmp_path: Any, app_database_url: str) -> None:
+    async def scenario() -> None:
+        state: dict[str, Any] = {"issues": [], "findings": []}
+        services = make_services(vendor_transport(state), tmp_path / "kek")
+        tenant_id = uuid.uuid4()
+        owner_a = user_id_for(tenant_id, "owner-a")
+        caller_a = caller_for(tenant_id, "owner-a-caller", user="owner-a")
+        caller_b = caller_for(tenant_id, "owner-b-caller", user="owner-b")
+
+        async with session_scope(tenant_id) as session:
+            session.add(Tenant(id=tenant_id, slug=f"t-{tenant_id.hex[:8]}", display_name="App role"))
+            await session.flush()
+            await ensure_end_user(session, tenant_id, user="owner-a")
+            await ensure_end_user(session, tenant_id, user="owner-b")
+
+        engine = create_engine(app_database_url)
+        try:
+            async with session_scope(tenant_id, user_id=owner_a, engine=engine) as session:
+                connection = await create_connection(
+                    session,
+                    caller_a,
+                    kind="sample_scanner",
+                    slug="app-role-create",
+                    display_name="App role connection",
+                    config={"base_url": "http://127.0.0.1:9", "allow_plain_http_loopback": True},
+                    secrets={"api_token": "app-role-token"},
+                    registry=REGISTRY,
+                    broker=services.broker,
+                )
+                assert [row.id for row in await list_connections(session, caller_a)] == [connection.id]
+
+            async with admin_session() as session:
+                owners = await session.execute(
+                    text("SELECT owner_user_id FROM personal_connection_owner_map WHERE connection_id = :id"),
+                    {"id": connection.id},
+                )
+                assert list(owners.scalars()) == [owner_a]
+
+            async with session_scope(tenant_id, user_id=caller_b.user_id, engine=engine) as session:
+                assert await list_connections(session, caller_b) == []
+                with pytest.raises(NotFound):
+                    await delete_connection(session, caller_b, connection.id)
+
+            async with session_scope(tenant_id, user_id=owner_a, engine=engine) as session:
+                await delete_connection(session, caller_a, connection.id)
+                assert await list_connections(session, caller_a) == []
+
+            async with admin_session() as session:
+                remaining = await session.scalar(
+                    text("SELECT count(*) FROM personal_connection_owner_map WHERE connection_id = :id"),
+                    {"id": connection.id},
+                )
+                assert remaining == 0
+        finally:
+            await engine.dispose()
 
     asyncio.run(scenario())
 

@@ -70,10 +70,25 @@ must equal that mapped tenant.
 | `ICUHUB_AILA_ORIGIN` | Exact AILA scheme, host, and optional port, with no path, query, fragment, or credentials |
 
 Plain HTTP AILA origins are accepted only for loopback development. If the AILA origin is set, CORS permits only that
-origin, with CORS credentials disabled, for GET/POST/PUT/PATCH/DELETE/OPTIONS and the explicit Authorization,
+origin, with CORS credentials enabled, for GET/POST/PUT/PATCH/DELETE/OPTIONS and the explicit Authorization,
 content, idempotency, correlation, MCP, and replay headers used by the API. The Authorization header remains available
 for bearer tokens. Binary download metadata headers are exposed to that origin. All API responses are `no-store`.
-Permit API network egress to the actual JWKS host, which can differ from the issuer host.
+
+For negotiated AILA JSON account and consent flows, cross-site HTTPS responses use `SameSite=None; Secure` session,
+CSRF, and form cookies. Same-host origins remain same-site across different ports: HTTPS uses `SameSite=Lax; Secure`,
+while explicit loopback HTTP uses `SameSite=Lax` without `Secure`. The loopback names omit the Secure-only `__Host-`
+prefix so browsers can accept them; hosted HTML always remains Lax. Cross-site HTTP cannot carry the required
+`SameSite=None; Secure` cookies and is rejected with a requirement to use HTTPS or a same-origin/same-site reverse
+proxy. Exact-origin CORS and POST Origin/CSRF validation remain mandatory in every mode. Use the same loopback hostname
+on both sides; for example, `http://localhost:3000` and `http://localhost:8080`, not a mixture of `localhost` and
+`127.0.0.1`.
+
+Permit API network egress to the actual JWKS host, which can differ from the issuer host. For private-CA HTTPS, install
+the authenticated root in the operating system/browser trust store used for browser-direct calls and configure every
+Python API/worker HTTP client with a readable CA bundle through `SSL_CERT_FILE` (or a hashed directory through
+`SSL_CERT_DIR`). Terminate server HTTPS with a certificate whose SAN matches the configured host. The bundle replaces
+the default CA set for clients that use it, so include every required root. Never disable certificate or hostname
+verification to make a private CA work.
 
 On a user's first verified OIDC request, `GET /v1/me` reports `bootstrap_required=true`. Create the mapped user with
 `POST /v1/users/bootstrap` and JSON `{"display_name":"..."}`. Bootstrap creates a personal tenant and roles `user`
@@ -90,7 +105,7 @@ settings are JSON arrays, not comma-separated strings.
 | Environment variable | Default or constraint |
 |---|---|
 | `ICUHUB_CONSUMER_OAUTH_ENABLED` | `false`; when true, provision or rotate the configured client during API startup |
-| `ICUHUB_CONSUMER_OAUTH_ISSUER` | Required absolute HTTPS issuer for locally signed consumer tokens |
+| `ICUHUB_CONSUMER_OAUTH_ISSUER` | Required absolute HTTPS issuer, or explicit loopback HTTP issuer for testbeds, for locally signed consumer tokens |
 | `ICUHUB_CONSUMER_OAUTH_SIGNING_KEY_FILE` | Required private JWK/PEM key file; RSA uses RS256, P-256 EC uses ES256 |
 | `ICUHUB_CONSUMER_OAUTH_TOKEN_TTL_SECONDS` | `300`; allowed range 1..300 seconds |
 | `ICUHUB_CONSUMER_OAUTH_GRANT_TTL_SECONDS` | `2592000` (30 days); minimum 300 seconds and at least the token TTL |
@@ -99,7 +114,7 @@ settings are JSON arrays, not comma-separated strings.
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_ID` | AILA client ID matching `[A-Za-z0-9][A-Za-z0-9._-]{0,99}` |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_DISPLAY_NAME` | Consent-screen name, 1..200 characters |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_SECRET_FILE` | Mounted secret file; trimmed content is 32..512 characters and only its SHA-256 digest is stored |
-| `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS` | JSON array of 1..16 unique HTTPS URIs; authorization requires an exact string match |
+| `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS` | JSON array of 1..16 unique HTTPS URIs, with loopback HTTP permitted for testbeds; authorization requires an exact string match |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_SCOPES` | Nonempty JSON scope array; use `["connections:read","actions:execute"]` for AILA MCP |
 
 Keep the signing key and client secret in mounted files, not a ConfigMap. Use the same signing key on every API replica.
@@ -117,12 +132,15 @@ request, but no `id_token` is returned. Inbound user OIDC and this consumer toke
 
 `GET /v1/connectors` retains the summary catalog. `GET /v1/connectors/{kind}/manifest` returns the complete generated
 manifest, including configuration schemas, write-only secret fields, auth modes, streams, operations, actions, and any
-`enrollment.oauth` metadata. Render connection forms from this manifest rather than duplicating connector schemas.
+`enrollment.oauth` metadata. These two static GET routes are anonymously readable and contain no personal connections,
+credentials, tokens, or tenant data. Render connection forms from this manifest rather than duplicating connector schemas.
+Every personal connection, credential, mutation, token, and execution route below remains authenticated and authorized.
 
 | Operation | Route and required input |
 |---|---|
 | List own or grant-selected connections | `GET /v1/connections`; responses contain no config or secrets |
-| Create | `POST /v1/connections` with `kind`, `slug`, `display_name`, `config`, `secrets`, optional `egress_class` and `allowed_operations` |
+| List reusable credential metadata | `GET /v1/credentials`; owner-scoped active sources only, further limited to the selected consumer grant; responses contain no secret material or references |
+| Create | `POST /v1/connections` with `kind`, `slug`, `display_name`, `config`, `secrets`, optional `credential_ids`, `secret_names`, `egress_class`, and `allowed_operations` |
 | Read or update | `GET` or `PATCH /v1/connections/{connection_id}`; update accepts display name, config, secrets, allowed operations, and `active`, `paused`, or `disabled` status |
 | Delete | `DELETE /v1/connections/{connection_id}`; findings require `?force=true` |
 | Rotate one secret | `PUT /v1/connections/{connection_id}/secrets/{field}` with `{"value":"..."}` |
@@ -131,10 +149,7 @@ manifest, including configuration schemas, write-only secret fields, auth modes,
 | Health | `POST /v1/connections/{connection_id}/health` |
 | Source archive | `POST /v1/connections/{connection_id}/source-archive`; bounded ZIP bytes remain on this authorized REST route, never MCP |
 
-Supply nonsecret fields only in `config` and secret-typed fields only in `secrets`. Do not submit `{ref:...}` objects;
-ICUHUB issues credential references after encrypted storage. Create stores and validates atomically. Updates merge the
-supplied config and secret subsets, but cannot change owner or credential binding. Invisible, cross-owner, and
-quarantined connections fail closed. Service accounts and unbootstrapped users cannot open personal connections.
+Supply nonsecret fields only in `config`. For each secret-typed field, either provide its raw value in `secrets` with a human-readable name in `secret_names`, or select an existing server-issued ID in `credential_ids`. Do not submit `{ref:...}` objects; ICUHUB issues credential references after encrypted storage. The credential catalog is metadata-only and contains only active source connections in the caller's owner scope and selected consumer grant. Reuse atomically re-encrypts the source value under a fresh target connection and field binding; it never shares the source reference. Create stores and validates atomically. Updates merge the supplied config and secret subsets, but cannot change owner or credential binding. Invisible, cross-owner, and quarantined connections fail closed. Service accounts and unbootstrapped users cannot open personal connections.
 
 ### Link AILA and maintain grants
 
@@ -168,10 +183,11 @@ quarantined connections fail closed. Service accounts and unbootstrapped users c
    disable timestamp. It is not a client-self-service or delegated-token operation.
 
 Every accepted consumer REST or MCP request atomically marks the token JTI consumed. Replay, expiry, revocation, or wrong
-audience fails. Both REST and MCP enforce scopes. Consumer REST uses `connections:read` for connector catalogs,
-manifests, connection reads, and health; `operations:execute` for named read operations and bounded source archives;
-`actions:execute` for action submission/status; and explicitly granted `connections:manage` for connection mutation,
-secret rotation, and vendor OAuth enrollment/revocation. A read-only token cannot mutate connections or execute actions.
+audience fails. Both REST and MCP enforce scopes. The static connector summary and manifest GETs are anonymous; consumer
+REST uses `connections:read` for connection reads and health, `operations:execute` for named read operations and bounded
+source archives; `actions:execute` for action submission/status; and explicitly granted `connections:manage` for connection
+mutation, secret rotation, and vendor OAuth enrollment/revocation. A read-only token cannot mutate connections or execute
+actions.
 Direct-only routes reject every delegated consumer token regardless of scope: approvals, findings, sync/report
 submission, policy/ticket-route administration, audit verification, and user/client emergency administration remain
 direct-human or appropriately roled service operations. `icuhub-api` is for REST and `icuhub-mcp` is for MCP; locally
@@ -240,6 +256,19 @@ must separately revoke Atlassian consent when remote revocation is desired. Conn
 perform vendor revocation. If GitLab remote revocation fails, local revocation is not attempted; if a remote side effect
 succeeds and the local transaction fails, no remote compensation is possible.
 
+### Configure Archer saved reports and private DNS
+
+Set `report_ids` in the Archer connection `config` object when an empty ad-hoc `ExecuteSearch` result must fall back to
+a saved report. JSON object keys are decimal level IDs and values are positive saved-report IDs. For example,
+`{"report_ids":{"401":9108}}` uses saved report 9108 for level 401. The fallback preserves the requested page number.
+Without a mapping for the queried level, an empty result stays empty. Escaped XML record payloads are parsed normally;
+a malformed nonempty result fails closed and never triggers the fallback.
+
+Set `private_hosts` in the same configuration object to an array of exact private DNS hostnames, for example
+`{"private_hosts":["archer.internal.example"]}`. Stock `ConnectorRuntime` passes these hosts to the egress policy for
+that connection only. List only approved hosts and keep the corresponding network egress policy narrow. There is no
+`ICUHUB_PRIVATE_HOSTS` environment variable.
+
 ### Private-host egress and rollback limits
 
 Application egress and Kubernetes/OpenShift NetworkPolicy are separate, required layers. Real HTTP transport validates
@@ -249,15 +278,13 @@ on the real network transport. Vendor NetworkPolicies must include token, refres
 API endpoints, not only the API host.
 
 Public globally routable addresses are allowed by application policy. A literal private IP in an approved `base_url`
-gets a host-specific exception. A private on-prem DNS name requires an explicit exact-host
-`EgressPolicy(private_hosts={"host.example"})` in trusted `build_http` wiring. There is no `ICUHUB_PRIVATE_HOSTS`
-environment variable or per-connection `private_hosts` manifest field, and stock `ConnectorRuntime` does not inject that
-policy. Consequently a private DNS name fails closed in the stock runtime; a NetworkPolicy alone cannot authorize it.
-Loopback requires its own exact-host exception and `allow_plain_http_loopback` for plain HTTP development.
+gets a host-specific exception. A private on-prem DNS name fails closed unless its exact hostname is present in the
+connection's `private_hosts` array, where the connector manifest exposes that field. A NetworkPolicy alone cannot
+authorize it. Loopback requires its own exact-host exception and `allow_plain_http_loopback` for plain HTTP development.
 
 ## Migrate existing installations
 
-Current head is `0012_raw_batch_retention`. Migrations 0006..0012 run in this order:
+Current head is `0016_consent_grant_bindings`. Migrations 0006..0016 run in this order:
 
 | Revision | Effect |
 |---|---|
@@ -268,6 +295,15 @@ Current head is `0012_raw_batch_retention`. Migrations 0006..0012 run in this or
 | `0010_vendor_oauth` | Adds owner-bound vendor OAuth attempts and durable token-grant references |
 | `0011_deferred_action_grants` | Adds durable action initiator/grant identity and rechecks current delegated-grant authorization for deferred consumer actions |
 | `0012_raw_batch_retention` | Adds raw-batch expiry indexing, non-secret tombstone metadata/digests, and bounded dependency-safe garbage collection |
+| `0013_local_authentication` | Adds local accounts, single-use email capabilities, browser sessions, and shared throttles |
+| `0014_consumer_browser_onboarding` | Adds pre-authentication consumer requests, bootstrap mode, and enterprise browser transactions |
+| `0015_personal_owner_map_runtime_insert` | Widens `alembic_version.version_num` to 128 characters and grants the runtime role only the INSERT capability required to create personal connection owner mappings |
+| `0016_consent_grant_bindings` | Persists pending grants and selected-connection bindings at consent approval, activates the bound grant at code exchange, and cleans up unconsumed pending grants |
+
+Migration 0015 grants no owner-map SELECT, UPDATE, or DELETE capability. Personal list/read/delete paths use the
+`connection` table directly, and deleting a connection cascades to its owner-map row through the existing foreign key.
+Migration 0016 requires consumer approval and code exchange to operate on the same pending grant. Only active,
+unquarantined, owner-matched personal connections can be bound.
 
 For a fresh database, stop API/worker rollout and run `python -m icuhub migrate --to head` with `ICUHUB_DATABASE_URL`
 pointing to the migration role. Omitting `--to` also upgrades to head. Migrations 0008..0012 require a superuser or
@@ -328,20 +364,23 @@ For a populated pre-0006 database, do not run the direct-head command before own
    migration role. Any non-NULL reason is a stop condition. Also verify every intended connection has the expected
    `owner_user_id`, and every intended credential has the expected connection/field binding and `aad_version=2`.
    Quarantined rows are invisible to personal execution. There is no automatic reassignment or unquarantine operation.
-6. Finalize through 0012:
+6. Finalize through 0016:
 
    ```bash
    python -m icuhub migrate --to head
    ```
 
-   This applies 0008..0012. Then start the matching API and workers. Configure consumer and vendor OAuth only after
+   This applies 0008..0016. Then start the matching API and workers. Configure consumer and vendor OAuth only after
    their migrations complete.
 
 Rollback is limited. Once any credential reaches AAD v2, downgrade across 0007 raises by design; restore the
 pre-migration backup to redo a populated backfill. Downgrading 0008 does not undo encryption or restore dropped
 service-account OIDC values. Downgrading 0009 or 0010 drops its grants, protocol state, and history without a data
-guard. Downgrading 0011 removes durable action-grant linkage, and downgrading 0012 drops raw-batch tombstones. Later
-downgrades do not make the 0007 rewrap reversible. Downgrading 0006 drops owner maps and can also fail if per-owner
+guard. Downgrading 0011 removes durable action-grant linkage, downgrading 0012 drops raw-batch tombstones, and
+downgrading 0015 revokes runtime owner-map insertion while retaining the widened Alembic version column. Downgrading
+0016 deletes pending grants before removing consent-to-grant linkage. Later downgrades do not make the 0007 rewrap
+reversible.
+Downgrading 0006 drops owner maps and can also fail if per-owner
 slugs conflict under the old tenant-wide unique constraint. Prefer a rehearsed backup restore over reverse migration
 for populated production data.
 

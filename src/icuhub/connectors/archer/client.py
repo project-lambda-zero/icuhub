@@ -20,7 +20,9 @@ from icuhub.kit import (
     TransientVendorError,
     VendorContractError,
     VendorHttp,
+    local,
     parse_soap,
+    parse_xml,
     soap_envelope,
     xml_text,
 )
@@ -216,12 +218,15 @@ class ArcherClient:
             raise AuthFailed("Archer session strategy did not yield a session-id token")
         return match.group(1)
 
-    async def soap(self, path: str, operation: str, body_xml: str) -> Element:
+    async def soap(
+        self, path: str, operation: str, body_xml: str, *, allow_empty_result: bool = False
+    ) -> Element:
         """Invoke one SOAP operation, returning its <Op>Result element.
 
         sessionToken is injected as the first body child. On HTTP 500 the token
         is regenerated once and the call retried, matching vendor behavior for
-        expired SOAP sessions.
+        expired SOAP sessions. ``allow_empty_result`` accepts only an explicitly
+        empty response element, never a missing response or other XML content.
         """
         for attempt in (0, 1):
             token = await self.session_token()
@@ -246,7 +251,16 @@ class ArcherClient:
             body_el = parse_soap(result.content)
             result_el = body_el.find(f".//{{{_NS}}}{operation}Result")
             if result_el is None:
-                raise VendorContractError(f"Archer SOAP {operation} response missing {operation}Result")
+                response_el = body_el.find(f".//{{{_NS}}}{operation}Response")
+                if (
+                    allow_empty_result
+                    and response_el is not None
+                    and len(response_el) == 0
+                    and not (response_el.text or "").strip()
+                ):
+                    result_el = Element(f"{{{_NS}}}{operation}Result")
+                else:
+                    raise VendorContractError(f"Archer SOAP {operation} response missing {operation}Result")
             return result_el
         raise TransientVendorError(f"Archer SOAP {operation} exhausted retries")  # pragma: no cover
 
@@ -380,29 +394,15 @@ class ArcherClient:
             "</SearchReport>"
         )
         body = f"<searchOptions><![CDATA[{search_report}]]></searchOptions><pageNumber>{page_number}</pageNumber>"
-        result_el = await self.soap(_SEARCH_ASMX, "ExecuteSearch", body)
-        names_by_id = {str(fid): name for name, fid in display.items()}
-        records: list[dict[str, Any]] = []
-        for record_el in _iter_local(result_el, "Record"):
-            content_id = record_el.get("contentId")
-            if content_id is None:
-                continue
-            fields: dict[str, Any] = {}
-            for field_el in _iter_local(record_el, "Field"):
-                fid = field_el.get("id") or ""
-                name = names_by_id.get(fid, fid)
-                fields[name] = _soap_field_value(field_el)
-            version = record_el.get("version")
-            records.append(
-                {
-                    "content_id": int(content_id),
-                    "version": int(version) if version is not None else None,
-                    "level_id": level_id,
-                    "fields": fields,
-                    "omitted_fields": [name for name in display if name not in fields],
-                }
-            )
-        return records
+        result_el = await self.soap(_SEARCH_ASMX, "ExecuteSearch", body, allow_empty_result=True)
+        records = _parse_search_records(result_el, level_id=level_id, display_fields=display)
+        report_id = self.config.report_ids.get(level_id)
+        if records or report_id is None:
+            return records
+
+        saved_report_body = f"<reportIdOrGuid>{report_id}</reportIdOrGuid><pageNumber>{page_number}</pageNumber>"
+        saved_result_el = await self.soap(_SEARCH_ASMX, "SearchRecordsByReport", saved_report_body)
+        return _parse_search_records(saved_result_el, level_id=level_id, display_fields=display)
 
     async def record_soap(self, content_id: int) -> dict[str, Any]:
         """SOAP GetRecordById. [UNVERIFIED] operation name on all release trains."""
@@ -591,6 +591,57 @@ class ArcherClient:
         if field_type == 19:  # IP Address
             return "IpAddressBytes", value
         return "Value", value
+
+
+def _search_records_root(result_el: Element) -> Element | None:
+    """Return the Records element from nested XML or Archer's escaped string result."""
+    text = (result_el.text or "").strip()
+    if text:
+        if len(result_el):
+            raise VendorContractError("Archer search result mixed escaped XML with child elements")
+        root = parse_xml(text.encode("utf-8"))
+        if local(root.tag) != "Records":
+            raise VendorContractError("Archer escaped search result did not contain a Records document")
+        return root
+
+    roots = list(_iter_local(result_el, "Records"))
+    if len(roots) > 1:
+        raise VendorContractError("Archer search result carried multiple Records elements")
+    if roots:
+        return roots[0]
+    if len(result_el):
+        raise VendorContractError("Archer nonempty search result carried no Records element")
+    return None
+
+
+def _parse_search_records(
+    result_el: Element, *, level_id: int, display_fields: dict[str, int]
+) -> list[dict[str, Any]]:
+    root = _search_records_root(result_el)
+    if root is None:
+        return []
+    names_by_id = {str(fid): name for name, fid in display_fields.items()}
+    records: list[dict[str, Any]] = []
+    for record_el in _iter_local(root, "Record"):
+        content_id = record_el.get("contentId")
+        if content_id is None:
+            continue
+        fields: dict[str, Any] = {}
+        for field_el in _iter_local(record_el, "Field"):
+            fid = field_el.get("id") or ""
+            name = names_by_id.get(fid, fid)
+            fields[name] = _soap_field_value(field_el)
+        version = record_el.get("version")
+        records.append(
+            {
+                "content_id": int(content_id),
+                "version": int(version) if version is not None else None,
+                "level_id": level_id,
+                "fields": fields,
+                "omitted_fields": [name for name in display_fields if name not in fields],
+            }
+        )
+    return records
 
 
 def _iter_local(element: Element, name: str):
