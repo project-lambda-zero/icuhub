@@ -92,7 +92,7 @@ def validate_source_ref(value: str) -> str:
     return value
 
 
-def parse_repository(value: str | None, kind: Literal["github", "gitlab"]) -> str:
+def parse_repository(value: str | None, kind: Literal["github", "gitlab", "bitbucket_cloud"]) -> str:
     """Validate an unencoded owner/repo or group/project path for URL and header use."""
     if value is None:
         raise ConfigError(f"{kind} source_archive requires repository")
@@ -107,6 +107,8 @@ def parse_repository(value: str | None, kind: Literal["github", "gitlab"]) -> st
         raise ConfigError("GitHub repository must use owner/repo")
     if kind == "gitlab" and len(parts) < 2:
         raise ConfigError("GitLab repository must use group/project")
+    if kind == "bitbucket_cloud" and len(parts) != 2:
+        raise ConfigError("Bitbucket Cloud repository must use workspace/repo_slug")
     return value
 
 
