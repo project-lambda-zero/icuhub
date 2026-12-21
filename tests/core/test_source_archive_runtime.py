@@ -12,6 +12,7 @@ from typing import Any, cast
 import pytest
 
 from icuhub.api.problems import map_exception
+from icuhub.connectors.bitbucket_cloud import BitbucketCloud
 from icuhub.connectors.generic_git import GenericGit
 from icuhub.core.auth_types import Caller
 from icuhub.core.runtime import ConnectorRuntime
@@ -24,6 +25,7 @@ from icuhub.kit.source import (
     SourceArchiveRequest,
     build_source_archive,
 )
+from icuhub.kit.testing import RouteTransport
 from icuhub.storage.models import Connection, PolicyRule
 
 SHA = "e" * 40
@@ -55,8 +57,21 @@ class _ArchiveConnector(GenericGit):
 
 
 class _Runtime(ConnectorRuntime):
-    def __init__(self, connection: Connection, rules: list[PolicyRule]) -> None:
-        super().__init__(broker=cast(Any, object()), settings=None, registry={_ArchiveConnector.kind: _ArchiveConnector})
+    def __init__(
+        self,
+        connection: Connection,
+        rules: list[PolicyRule],
+        *,
+        connector_class: Any = _ArchiveConnector,
+        transport: Any = None,
+        broker: Any = None,
+    ) -> None:
+        super().__init__(
+            broker=cast(Any, object()) if broker is None else broker,
+            settings=None,
+            registry={connector_class.kind: connector_class},
+            transport=transport,
+        )
         self._row = connection
         self._policy_rules = rules
 
@@ -66,6 +81,7 @@ class _Runtime(ConnectorRuntime):
             caller.tenant_id != self._row.tenant_id
             or caller.user_id != self._row.owner_user_id
             or connection_id != self._row.id
+            or not caller.allows_connection(connection_id)
         ):
             raise ConfigError("connection not found")
         return self._row
@@ -189,3 +205,70 @@ def test_materialize_source_rejects_cross_tenant_connection() -> None:
 def test_archive_failures_have_typed_problem_mappings() -> None:
     assert map_exception(PermissionDenied("denied")).status == 403
     assert map_exception(BudgetExhausted("archive cap")).status == 503
+
+
+def test_bitbucket_archive_uses_public_runtime_and_consumer_connection_selection(
+    audit_stubs: tuple[list[dict[str, Any]], list[Any]],
+) -> None:
+    class Broker:
+        async def resolve(self, *args: Any, **kwargs: Any) -> bytes:
+            return b"runtime-bitbucket-token"
+
+    connection = _connection(uuid.uuid4(), [SOURCE_ARCHIVE_OPERATION])
+    connection.kind = BitbucketCloud.kind
+    connection.config_json = {
+        "base_url": "https://api.bitbucket.org/2.0",
+        "access_token": {"ref": "vault:bitbucket"},
+    }
+    transport = RouteTransport({
+        ("GET", "/2.0/repositories/acme/widgets/commit/main"): {"status": 200, "json": {"hash": SHA}},
+        ("GET", f"/acme/widgets/get/{SHA}.zip"): {"status": 200, "content": ZIP},
+    })
+    runtime = _Runtime(
+        connection,
+        [],
+        connector_class=BitbucketCloud,
+        transport=transport,
+        broker=Broker(),
+    )
+
+    def consumer(selected: bool) -> Caller:
+        return Caller(
+            id="consumer",
+            tenant_id=connection.tenant_id,
+            user_id=connection.owner_user_id,
+            roles=frozenset({"operator"}),
+            kind="consumer",
+            audience="icuhub-api",
+            scopes=frozenset({"operations:execute"}),
+            connection_ids=(connection.id,) if selected else (),
+        )
+
+    archive = asyncio.run(
+        runtime.materialize_source(
+            cast(Any, object()),
+            consumer(True),
+            connection.id,
+            SourceArchiveRequest(repository="acme/widgets", ref="main"),
+        )
+    )
+
+    assert archive.content == ZIP
+    assert archive.repository == "acme/widgets"
+    assert archive.resolved_ref == SHA
+    assert len(transport.requests) == 2
+    audits, events = audit_stubs
+    assert audits[0]["operation"] == SOURCE_ARCHIVE_OPERATION
+    assert audits[0]["status"] == "succeeded"
+    assert len(events) == 1
+
+    with pytest.raises(ConfigError, match="connection not found"):
+        asyncio.run(
+            runtime.materialize_source(
+                cast(Any, object()),
+                consumer(False),
+                connection.id,
+                SourceArchiveRequest(repository="acme/widgets", ref="main"),
+            )
+        )
+    assert len(transport.requests) == 2

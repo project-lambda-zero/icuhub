@@ -18,6 +18,7 @@ from icuhub.api.auth import MCP_CALLER_SCOPE_KEY
 from icuhub.api.mcp import CONSUMER_READ_SCOPE, CONSUMER_WRITE_SCOPE, _call_tool, _list_tools
 from icuhub.api.problems import AuthenticationError
 from icuhub.connectors import CONNECTORS
+from icuhub.connectors.bitbucket_cloud import BitbucketCloud
 from icuhub.core.auth_types import Caller
 from icuhub.storage.db import session_scope
 from icuhub.storage.models import Connection
@@ -168,3 +169,49 @@ def test_mcp_per_call_scope_denies_wrong_operation_class(mcp_consumer: McpConsum
 def test_mcp_rejects_missing_request_scoped_consumer_caller() -> None:
     with pytest.raises(AuthenticationError, match="fresh icuhub-mcp consumer token"):
         asyncio.run(_list_tools(_ctx(None), None))
+
+
+def test_mcp_bitbucket_json_catalog_excludes_binary_archive() -> None:
+    operations = mcp_api._json_operations(BitbucketCloud)
+
+    assert set(operations) == {name for name, spec in BitbucketCloud.operations().items() if not spec.binary}
+    assert "source_archive" not in operations
+    assert BitbucketCloud.actions() == {}
+
+
+def test_mcp_bitbucket_reads_require_grant_selection_and_exclude_binary_archive(
+    mcp_consumer: McpConsumerFixture,
+) -> None:
+    connection_id = uuid.uuid4()
+
+    async def seed() -> None:
+        async with session_scope(mcp_consumer.tenant_id, user_id=mcp_consumer.user_id) as session:
+            session.add(
+                Connection(
+                    id=connection_id,
+                    tenant_id=mcp_consumer.tenant_id,
+                    owner_user_id=mcp_consumer.user_id,
+                    kind=BitbucketCloud.kind,
+                    slug="bitbucket",
+                    display_name="Personal Bitbucket",
+                    config_json={"base_url": "https://api.bitbucket.org/2.0", "access_token": {"ref": "vault:bb"}},
+                    egress_class="vendor_tenant",
+                    allowed_operations=None,
+                    status="active",
+                    quarantine_reason=None,
+                    last_health_at=None,
+                    last_health_json=None,
+                )
+            )
+
+    asyncio.run(seed())
+    caller = mcp_consumer.caller({CONSUMER_READ_SCOPE}, (connection_id,))
+    expected = [f"bitbucket.{name}" for name, spec in BitbucketCloud.operations().items() if not spec.binary]
+
+    assert _tool_names(caller) == sorted(expected)
+    assert "bitbucket.source_archive" not in _tool_names(caller)
+
+    unselected = mcp_consumer.caller({CONSUMER_READ_SCOPE}, (mcp_consumer.alpha_id,))
+    denied = _call(unselected, "bitbucket.get_repository")
+    assert _is_error(denied) is True
+    assert "unknown or inactive connection" in _message(denied)

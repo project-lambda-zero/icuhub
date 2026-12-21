@@ -1,6 +1,7 @@
 """Built-in connectors, populated by explicit imports in connector releases."""
 
 from icuhub.connectors.archer import Archer
+from icuhub.connectors.bitbucket_cloud import BitbucketCloud
 from icuhub.connectors.f5_bigip import F5BigIp
 from icuhub.connectors.forcepoint_dlp import ForcepointDlp
 from icuhub.connectors.fortify_fod import FortifyFod
@@ -27,6 +28,7 @@ __all__ = ["CONNECTORS"]
 
 CONNECTORS: dict[str, type[Connector]] = {
     Archer.kind: Archer,
+    BitbucketCloud.kind: BitbucketCloud,
     FortifySsc.kind: FortifySsc,
     FortifyFod.kind: FortifyFod,
     GenericGit.kind: GenericGit,
