@@ -230,6 +230,8 @@ Top risks:
 
 Bitbucket Cloud uses REST API 2.0 for pull requests, repository policy, and commit-scoped Code Insights. This subsection defines `bitbucket_cloud`; fixtures and behavior are not shared with Data Center. Native HTTP is authoritative for sync, while the Atlassian MCP wrapper is interactive only.
 
+`bitbucket_cloud` is Cloud-only. `generic_git` is the explicit archive-only fallback for Bitbucket Data Center and other HTTPS Git hosts; it does not provide native Bitbucket API repository, pull-request, or file operations.
+
 #### Facts
 
 | Topic | Fact |

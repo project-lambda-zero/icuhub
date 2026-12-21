@@ -6,6 +6,7 @@ import os
 import uuid
 from typing import Any
 
+from icuhub.connectors.bitbucket_cloud import BitbucketCloud
 from icuhub.connectors.github import GitHub
 from icuhub.connectors.jira_cloud import JiraCloud
 from icuhub.connectors.smtp import Smtp
@@ -22,6 +23,7 @@ REGISTRY = {
     "sample_scanner_b": SampleScannerB,
     "sample_tracker_core": SampleTracker,
     "smtp": Smtp,
+    "bitbucket_cloud": BitbucketCloud,
     "github": GitHub,
     "jira_cloud": JiraCloud,
 }
