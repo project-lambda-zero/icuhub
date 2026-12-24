@@ -1,0 +1,956 @@
+{
+  "actions": [],
+  "auth": [
+    "BearerToken",
+    "BasicAuth"
+  ],
+  "capabilities": [
+    "SourceControl"
+  ],
+  "config_schema": {
+    "$defs": {
+      "SecretRef": {
+        "additionalProperties": false,
+        "description": "An opaque credential-broker reference, never secret material.",
+        "properties": {
+          "ref": {
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "ref"
+        ],
+        "title": "SecretRef",
+        "type": "object",
+        "writeOnly": true
+      }
+    },
+    "additionalProperties": false,
+    "description": "Personal Bitbucket Cloud API token or username/app-password authentication.",
+    "properties": {
+      "access_token": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "writeOnly": true
+      },
+      "allow_plain_http_loopback": {
+        "default": false,
+        "title": "Allow Plain Http Loopback",
+        "type": "boolean"
+      },
+      "app_password": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "writeOnly": true
+      },
+      "base_url": {
+        "default": "https://api.bitbucket.org/2.0",
+        "title": "Base Url",
+        "type": "string"
+      },
+      "ca_bundle_pem": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Ca Bundle Pem"
+      },
+      "client_cert": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "writeOnly": true
+      },
+      "client_key": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "writeOnly": true
+      },
+      "max_download_bytes": {
+        "default": 8388608,
+        "maximum": 67108864,
+        "minimum": 1,
+        "title": "Max Download Bytes",
+        "type": "integer"
+      },
+      "max_file_bytes": {
+        "default": 1048576,
+        "maximum": 16777216,
+        "minimum": 1,
+        "title": "Max File Bytes",
+        "type": "integer"
+      },
+      "max_pages": {
+        "default": 100,
+        "maximum": 1000,
+        "minimum": 1,
+        "title": "Max Pages",
+        "type": "integer"
+      },
+      "page_size": {
+        "default": 100,
+        "maximum": 100,
+        "minimum": 1,
+        "title": "Page Size",
+        "type": "integer"
+      },
+      "proxy_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Proxy Url"
+      },
+      "timeout_s": {
+        "default": 30,
+        "exclusiveMinimum": 0,
+        "title": "Timeout S",
+        "type": "number"
+      },
+      "username": {
+        "anyOf": [
+          {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Username"
+      }
+    },
+    "title": "BitbucketCloudConfig",
+    "type": "object"
+  },
+  "flows": [
+    "F-203"
+  ],
+  "format_version": 1,
+  "importers": [],
+  "kind": "bitbucket_cloud",
+  "license": "AGPL-3.0-only",
+  "operations": [
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "repo_slug": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Repo Slug",
+            "type": "string"
+          },
+          "workspace": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "repo_slug",
+          "name"
+        ],
+        "title": "BranchRef",
+        "type": "object"
+      },
+      "name": "get_branch",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A typed result retaining Bitbucket JSON or bounded text content.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "status_code"
+        ],
+        "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "commit": {
+            "pattern": "^[0-9a-fA-F]{7,64}$",
+            "title": "Commit",
+            "type": "string"
+          },
+          "repo_slug": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Repo Slug",
+            "type": "string"
+          },
+          "workspace": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "repo_slug",
+          "commit"
+        ],
+        "title": "CommitRef",
+        "type": "object"
+      },
+      "name": "get_commit",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A typed result retaining Bitbucket JSON or bounded text content.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "status_code"
+        ],
+        "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "ref": {
+            "default": "HEAD",
+            "title": "Ref",
+            "type": "string"
+          },
+          "repo_slug": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Repo Slug",
+            "type": "string"
+          },
+          "workspace": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "repo_slug",
+          "path"
+        ],
+        "title": "FileRef",
+        "type": "object"
+      },
+      "name": "get_file_content",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A typed result retaining Bitbucket JSON or bounded text content.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "status_code"
+        ],
+        "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "pull_request_id": {
+            "minimum": 1,
+            "title": "Pull Request Id",
+            "type": "integer"
+          },
+          "repo_slug": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Repo Slug",
+            "type": "string"
+          },
+          "workspace": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "repo_slug",
+          "pull_request_id"
+        ],
+        "title": "PullRequestRef",
+        "type": "object"
+      },
+      "name": "get_pull_request",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A typed result retaining Bitbucket JSON or bounded text content.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "status_code"
+        ],
+        "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "comment_id": {
+            "minimum": 1,
+            "title": "Comment Id",
+            "type": "integer"
+          },
+          "pull_request_id": {
+            "minimum": 1,
+            "title": "Pull Request Id",
+            "type": "integer"
+          },
+          "repo_slug": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Repo Slug",
+            "type": "string"
+          },
+          "workspace": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "repo_slug",
+          "pull_request_id",
+          "comment_id"
+        ],
+        "title": "PullRequestCommentRef",
+        "type": "object"
+      },
+      "name": "get_pull_request_comment",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A typed result retaining Bitbucket JSON or bounded text content.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "status_code"
+        ],
+        "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "repo_slug": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Repo Slug",
+            "type": "string"
+          },
+          "workspace": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "repo_slug"
+        ],
+        "title": "RepositoryRef",
+        "type": "object"
+      },
+      "name": "get_repository",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A typed result retaining Bitbucket JSON or bounded text content.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "status_code"
+        ],
+        "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "repo_slug": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Repo Slug",
+            "type": "string"
+          },
+          "workspace": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "repo_slug"
+        ],
+        "title": "RepositoryRef",
+        "type": "object"
+      },
+      "name": "list_branches",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A typed result retaining Bitbucket JSON or bounded text content.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "status_code"
+        ],
+        "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "pull_request_id": {
+            "minimum": 1,
+            "title": "Pull Request Id",
+            "type": "integer"
+          },
+          "repo_slug": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Repo Slug",
+            "type": "string"
+          },
+          "workspace": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "repo_slug",
+          "pull_request_id"
+        ],
+        "title": "PullRequestRef",
+        "type": "object"
+      },
+      "name": "list_pull_request_comments",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A typed result retaining Bitbucket JSON or bounded text content.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "status_code"
+        ],
+        "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "repo_slug": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Repo Slug",
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "OPEN",
+                  "MERGED",
+                  "DECLINED",
+                  "SUPERSEDED"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "State"
+          },
+          "workspace": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "repo_slug"
+        ],
+        "title": "ListPullRequestsArgs",
+        "type": "object"
+      },
+      "name": "list_pull_requests",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A typed result retaining Bitbucket JSON or bounded text content.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "status_code"
+        ],
+        "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "workspace": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^/\\s?#%\\\\]+$",
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "title": "ListRepositoriesArgs",
+        "type": "object"
+      },
+      "name": "list_repositories",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A typed result retaining Bitbucket JSON or bounded text content.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "status_code"
+        ],
+        "title": "VendorResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Repository and optional branch, tag, or commit selected by an AILA caller.",
+        "properties": {
+          "ref": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ref"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository"
+          }
+        },
+        "title": "SourceArchiveRequest",
+        "type": "object"
+      },
+      "name": "source_archive",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "JSON-safe metadata for an archive; bytes are returned only by the dedicated REST route.",
+        "properties": {
+          "repository": {
+            "title": "Repository",
+            "type": "string"
+          },
+          "resolved_ref": {
+            "title": "Resolved Ref",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "resolved_ref",
+          "sha256"
+        ],
+        "title": "SourceArchiveMetadata",
+        "type": "object"
+      }
+    }
+  ],
+  "owner": "@icuhub/maintainers",
+  "record_types": [],
+  "scopes": [
+    {
+      "name": "repository_read",
+      "probe": "GET /2.0/repositories/{workspace}",
+      "required_by": [
+        "SourceControl"
+      ]
+    },
+    {
+      "name": "pullrequest_read",
+      "probe": "GET /2.0/repositories/{workspace}/{repo_slug}/pullrequests",
+      "required_by": [
+        "SourceControl"
+      ]
+    }
+  ],
+  "sdk": ">=1,<2",
+  "streams": [],
+  "support": "core",
+  "version": "0.1.0",
+  "webhooks": []
+}

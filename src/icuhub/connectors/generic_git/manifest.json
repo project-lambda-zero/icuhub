@@ -1,0 +1,302 @@
+{
+  "actions": [],
+  "auth": [
+    "BasicAuth"
+  ],
+  "capabilities": [
+    "SourceControl"
+  ],
+  "config_schema": {
+    "$defs": {
+      "SecretRef": {
+        "additionalProperties": false,
+        "description": "An opaque credential-broker reference, never secret material.",
+        "properties": {
+          "ref": {
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "ref"
+        ],
+        "title": "SecretRef",
+        "type": "object",
+        "writeOnly": true
+      }
+    },
+    "additionalProperties": false,
+    "description": "A fixed HTTPS clone URL with optional Basic credentials and bounded archive output.",
+    "properties": {
+      "access_token": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "writeOnly": true
+      },
+      "allow_plain_http_loopback": {
+        "default": false,
+        "title": "Allow Plain Http Loopback",
+        "type": "boolean"
+      },
+      "archive_max_bytes": {
+        "default": 67108864,
+        "maximum": 134217728,
+        "minimum": 1,
+        "title": "Archive Max Bytes",
+        "type": "integer"
+      },
+      "base_url": {
+        "maxLength": 2048,
+        "minLength": 1,
+        "title": "Base Url",
+        "type": "string"
+      },
+      "ca_bundle_pem": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Ca Bundle Pem"
+      },
+      "client_cert": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "writeOnly": true
+      },
+      "client_key": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "writeOnly": true
+      },
+      "default_ref": {
+        "anyOf": [
+          {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Default Ref"
+      },
+      "proxy_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Proxy Url"
+      },
+      "timeout_s": {
+        "default": 30,
+        "exclusiveMinimum": 0,
+        "title": "Timeout S",
+        "type": "number"
+      },
+      "username": {
+        "anyOf": [
+          {
+            "maxLength": 512,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Username"
+      }
+    },
+    "required": [
+      "base_url"
+    ],
+    "title": "GenericGitConfig",
+    "type": "object"
+  },
+  "flows": [
+    "F-237"
+  ],
+  "format_version": 1,
+  "importers": [],
+  "kind": "generic_git",
+  "license": "AGPL-3.0-only",
+  "operations": [
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Repository and optional branch, tag, or commit selected by an AILA caller.",
+        "properties": {
+          "ref": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ref"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository"
+          }
+        },
+        "title": "SourceArchiveRequest",
+        "type": "object"
+      },
+      "name": "resolve_ref",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "A commit resolved without producing archive bytes, suitable for MCP discovery.",
+        "properties": {
+          "repository": {
+            "title": "Repository",
+            "type": "string"
+          },
+          "requested_ref": {
+            "title": "Requested Ref",
+            "type": "string"
+          },
+          "resolved_ref": {
+            "title": "Resolved Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "requested_ref",
+          "resolved_ref"
+        ],
+        "title": "ResolvedSourceRef",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "SourceControl",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Repository and optional branch, tag, or commit selected by an AILA caller.",
+        "properties": {
+          "ref": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ref"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository"
+          }
+        },
+        "title": "SourceArchiveRequest",
+        "type": "object"
+      },
+      "name": "source_archive",
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "JSON-safe metadata for an archive; bytes are returned only by the dedicated REST route.",
+        "properties": {
+          "repository": {
+            "title": "Repository",
+            "type": "string"
+          },
+          "resolved_ref": {
+            "title": "Resolved Ref",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "resolved_ref",
+          "sha256"
+        ],
+        "title": "SourceArchiveMetadata",
+        "type": "object"
+      }
+    }
+  ],
+  "owner": "@icuhub/maintainers",
+  "record_types": [],
+  "scopes": [],
+  "sdk": ">=1,<2",
+  "streams": [],
+  "support": "core",
+  "version": "0.1.0",
+  "webhooks": []
+}

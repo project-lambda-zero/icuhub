@@ -1,0 +1,3839 @@
+{
+  "actions": [
+    {
+      "capability": "Enforcer",
+      "classification": "destructive",
+      "idempotency": "natural_key",
+      "input_schema": {
+        "$defs": {
+          "IncidentKey": {
+            "additionalProperties": false,
+            "properties": {
+              "incident_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Incident Id"
+              },
+              "partition_index": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Partition Index"
+              }
+            },
+            "required": [
+              "incident_id"
+            ],
+            "title": "IncidentKey",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "POST /dlp/rest/v1/incidents/update arguments with safe partition behavior.",
+        "properties": {
+          "action_type": {
+            "enum": [
+              "STATUS",
+              "SEVERITY",
+              "ASSIGN_TO",
+              "ADD_COMMENT",
+              "TAG",
+              "RELEASE",
+              "FALSE_POSITIVE"
+            ],
+            "title": "Action Type",
+            "type": "string"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Comment"
+          },
+          "event_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "maxItems": 1000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Event Ids"
+          },
+          "incident_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/IncidentKey"
+                },
+                "maxItems": 1000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Incident Keys"
+          },
+          "scan_partitions": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ALL",
+                  "NONE",
+                  "LAST_ACTIVE"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "NONE",
+            "title": "Scan Partitions"
+          },
+          "type": {
+            "enum": [
+              "INCIDENTS",
+              "DISCOVERY"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Value"
+          }
+        },
+        "required": [
+          "type",
+          "action_type"
+        ],
+        "title": "UpdateIncidentsArgs",
+        "type": "object"
+      },
+      "name": "update_incidents",
+      "stability": "beta"
+    },
+    {
+      "capability": "Enforcer",
+      "classification": "destructive",
+      "idempotency": "natural_key",
+      "input_schema": {
+        "$defs": {
+          "SeverityActionRuleInput": {
+            "additionalProperties": false,
+            "properties": {
+              "classifier_details": {
+                "items": {
+                  "$ref": "#/$defs/SeverityClassifierDetailInput"
+                },
+                "title": "Classifier Details",
+                "type": "array"
+              },
+              "max_matches": {
+                "enum": [
+                  "GREATEST_NUMBER",
+                  "SUM_ALL"
+                ],
+                "title": "Max Matches",
+                "type": "string"
+              },
+              "risk_adaptive_protection_enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Risk Adaptive Protection Enabled",
+                "type": "string"
+              },
+              "rule_name": {
+                "title": "Rule Name",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "CUMULATIVE_CONDITION",
+                  "EVERY_MATCHED_CONDITION"
+                ],
+                "title": "Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "rule_name",
+              "type",
+              "max_matches",
+              "classifier_details",
+              "risk_adaptive_protection_enabled"
+            ],
+            "title": "SeverityActionRuleInput",
+            "type": "object"
+          },
+          "SeverityClassifierDetailInput": {
+            "additionalProperties": false,
+            "properties": {
+              "action_plan": {
+                "title": "Action Plan",
+                "type": "string"
+              },
+              "number_of_matches": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "title": "Number Of Matches"
+              },
+              "selected": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Selected",
+                "type": "string"
+              },
+              "severity_type": {
+                "enum": [
+                  "LOW",
+                  "MEDIUM",
+                  "HIGH"
+                ],
+                "title": "Severity Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selected",
+              "number_of_matches",
+              "severity_type",
+              "action_plan"
+            ],
+            "title": "SeverityClassifierDetailInput",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/SeverityActionRuleInput"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy_name",
+          "rules"
+        ],
+        "title": "PolicySeverityActionInput",
+        "type": "object"
+      },
+      "name": "update_rule_severity_actions",
+      "stability": "beta"
+    },
+    {
+      "capability": "Enforcer",
+      "classification": "destructive",
+      "idempotency": "natural_key",
+      "input_schema": {
+        "$defs": {
+          "PolicyChannelInput": {
+            "additionalProperties": false,
+            "properties": {
+              "channel_type": {
+                "enum": [
+                  "EMAIL",
+                  "ENDPOINT_EMAIL",
+                  "FTP",
+                  "IM",
+                  "HTTP",
+                  "HTTPS",
+                  "GENERIC_TEXT",
+                  "ENDPOINT_HTTP",
+                  "ENDPOINT_HTTPS",
+                  "NETWORK_PRINTING",
+                  "ENDPOINT_PRINTING",
+                  "ENDPOINT_APPLICATION",
+                  "ENDPOINT_REMOVABLE_MEDIA",
+                  "ENDPOINT_LAN",
+                  "MOBILE_AIRSYNC",
+                  "EFSS",
+                  "CASB_REAL_TIME",
+                  "CASB_NEAR_REAL_TIME"
+                ],
+                "title": "Channel Type",
+                "type": "string"
+              },
+              "enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Enabled",
+                "type": "string"
+              },
+              "resources": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/PolicyResourceInput"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Resources"
+              },
+              "user_operations": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "FILE_UPLOADING_ATTACHING",
+                      "FILE_DOWNLOADING",
+                      "UNRECOGNIZED_FILE_SHARING",
+                      "EXTERNAL_FILE_SHARING"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "User Operations"
+              }
+            },
+            "required": [
+              "channel_type",
+              "enabled"
+            ],
+            "title": "PolicyChannelInput",
+            "type": "object"
+          },
+          "PolicyResourceInput": {
+            "additionalProperties": false,
+            "properties": {
+              "include": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Include",
+                "type": "string"
+              },
+              "resource_name": {
+                "title": "Resource Name",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "DIRECTORY_ENTRY_USER",
+                  "DIRECTORY_ENTRY_GROUP",
+                  "DIRECTORY_ENTRY_OU",
+                  "CUSTOM_USER",
+                  "NETWORK",
+                  "CUSTOM_COMPUTER",
+                  "DOMAIN",
+                  "BUSINESS_UNIT",
+                  "APPLICATION_GROUP",
+                  "ONLINE_APPLICATION_GROUP",
+                  "PRINTER",
+                  "DEVICE",
+                  "COUNTRY",
+                  "URL_CATEGORY",
+                  "CLOUD_APPLICATION"
+                ],
+                "title": "Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "resource_name",
+              "type",
+              "include"
+            ],
+            "title": "PolicyResourceInput",
+            "type": "object"
+          },
+          "RuleDestinationInput": {
+            "additionalProperties": false,
+            "properties": {
+              "channels": {
+                "items": {
+                  "$ref": "#/$defs/PolicyChannelInput"
+                },
+                "title": "Channels",
+                "type": "array"
+              },
+              "email_monitor_directions": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "INCOMING",
+                      "OUTGOING",
+                      "INTERNAL"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "enum": [
+                        "INCOMING",
+                        "OUTGOING",
+                        "INTERNAL"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Email Monitor Directions"
+              }
+            },
+            "required": [
+              "channels"
+            ],
+            "title": "RuleDestinationInput",
+            "type": "object"
+          },
+          "RuleSourceInput": {
+            "additionalProperties": false,
+            "properties": {
+              "endpoint_channel_machine_type": {
+                "enum": [
+                  "ALL_MACHINES",
+                  "ALL_MACHINES_EXCEPT_LAPTOPS",
+                  "LAPTOPS_ONLY"
+                ],
+                "title": "Endpoint Channel Machine Type",
+                "type": "string"
+              },
+              "endpoint_connection_type": {
+                "enum": [
+                  "NONE",
+                  "ANYWARE",
+                  "CONNECTED_TO_CORPORATE_NETWORK",
+                  "NOT_CONNECTED_TO_CORPORATE_NETWORK"
+                ],
+                "title": "Endpoint Connection Type",
+                "type": "string"
+              },
+              "resources": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/PolicyResourceInput"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Resources"
+              }
+            },
+            "required": [
+              "endpoint_channel_machine_type",
+              "endpoint_connection_type"
+            ],
+            "title": "RuleSourceInput",
+            "type": "object"
+          },
+          "SourceDestinationRuleInput": {
+            "additionalProperties": false,
+            "properties": {
+              "rule_destination": {
+                "$ref": "#/$defs/RuleDestinationInput"
+              },
+              "rule_name": {
+                "title": "Rule Name",
+                "type": "string"
+              },
+              "rule_source": {
+                "$ref": "#/$defs/RuleSourceInput"
+              }
+            },
+            "required": [
+              "rule_name",
+              "rule_source",
+              "rule_destination"
+            ],
+            "title": "SourceDestinationRuleInput",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/SourceDestinationRuleInput"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy_name",
+          "rules"
+        ],
+        "title": "PolicySourceDestinationInput",
+        "type": "object"
+      },
+      "name": "update_rule_source_destinations",
+      "stability": "beta"
+    },
+    {
+      "capability": "Enforcer",
+      "classification": "destructive",
+      "idempotency": "natural_key",
+      "input_schema": {
+        "$defs": {
+          "PolicyLevelInput": {
+            "additionalProperties": false,
+            "properties": {
+              "data_type": {
+                "title": "Data Type",
+                "type": "string"
+              },
+              "level": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "title": "Level"
+              }
+            },
+            "required": [
+              "level",
+              "data_type"
+            ],
+            "title": "PolicyLevelInput",
+            "type": "object"
+          },
+          "PolicyRuleClassifierInput": {
+            "additionalProperties": false,
+            "properties": {
+              "classifier_name": {
+                "title": "Classifier Name",
+                "type": "string"
+              },
+              "position": {
+                "title": "Position",
+                "type": "integer"
+              },
+              "predefined": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Predefined",
+                "type": "string"
+              },
+              "threshold_calculate_type": {
+                "enum": [
+                  "UNIQUE",
+                  "ALL"
+                ],
+                "title": "Threshold Calculate Type",
+                "type": "string"
+              },
+              "threshold_type": {
+                "enum": [
+                  "CHECK_EMPTY",
+                  "CHECK_GREATER_THAN",
+                  "CHECK_IN_RANGE"
+                ],
+                "title": "Threshold Type",
+                "type": "string"
+              },
+              "threshold_value_from": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Threshold Value From"
+              }
+            },
+            "required": [
+              "classifier_name",
+              "predefined",
+              "position",
+              "threshold_type",
+              "threshold_calculate_type"
+            ],
+            "title": "PolicyRuleClassifierInput",
+            "type": "object"
+          },
+          "PolicyRuleInput": {
+            "additionalProperties": false,
+            "properties": {
+              "classifiers": {
+                "items": {
+                  "$ref": "#/$defs/PolicyRuleClassifierInput"
+                },
+                "title": "Classifiers",
+                "type": "array"
+              },
+              "condition_relation_type": {
+                "enum": [
+                  "AND",
+                  "OR",
+                  "CUSTOMIZED"
+                ],
+                "title": "Condition Relation Type",
+                "type": "string"
+              },
+              "enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Enabled",
+                "type": "string"
+              },
+              "parts_count_type": {
+                "enum": [
+                  "CROSS_COUNT",
+                  "INTERNAL_COUNT"
+                ],
+                "title": "Parts Count Type",
+                "type": "string"
+              },
+              "rule_name": {
+                "title": "Rule Name",
+                "type": "string"
+              }
+            },
+            "required": [
+              "rule_name",
+              "enabled",
+              "parts_count_type",
+              "condition_relation_type",
+              "classifiers"
+            ],
+            "title": "PolicyRuleInput",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "dlp_version": {
+            "title": "Dlp Version",
+            "type": "string"
+          },
+          "policy_level": {
+            "$ref": "#/$defs/PolicyLevelInput"
+          },
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "predefined_policy": {
+            "enum": [
+              "true",
+              "false"
+            ],
+            "title": "Predefined Policy",
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/PolicyRuleInput"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy_name",
+          "predefined_policy",
+          "dlp_version",
+          "policy_level",
+          "rules"
+        ],
+        "title": "PolicyRulesInput",
+        "type": "object"
+      },
+      "name": "upsert_policy_rules",
+      "stability": "beta"
+    },
+    {
+      "capability": "Enforcer",
+      "classification": "destructive",
+      "idempotency": "natural_key",
+      "input_schema": {
+        "$defs": {
+          "ExceptionClassifierDetailInput": {
+            "additionalProperties": false,
+            "properties": {
+              "action_plan": {
+                "title": "Action Plan",
+                "type": "string"
+              },
+              "number_of_matches": {
+                "title": "Number Of Matches",
+                "type": "integer"
+              },
+              "selected": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Selected",
+                "type": "string"
+              },
+              "severity_type": {
+                "enum": [
+                  "LOW",
+                  "MEDIUM",
+                  "HIGH"
+                ],
+                "title": "Severity Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selected",
+              "number_of_matches",
+              "severity_type",
+              "action_plan"
+            ],
+            "title": "ExceptionClassifierDetailInput",
+            "type": "object"
+          },
+          "ExceptionClassifierInput": {
+            "additionalProperties": false,
+            "properties": {
+              "analyzed_custom_header": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analyzed Custom Header"
+              },
+              "analyzed_specific_fields": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": [
+                        "METADATA",
+                        "TO",
+                        "SUBJECT",
+                        "ATTACHMENT",
+                        "MIME_HEADERS",
+                        "BODY",
+                        "BCC",
+                        "CC",
+                        "FROM"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analyzed Specific Fields"
+              },
+              "classifier_name": {
+                "title": "Classifier Name",
+                "type": "string"
+              },
+              "position": {
+                "title": "Position",
+                "type": "integer"
+              },
+              "predefined": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Predefined",
+                "type": "string"
+              },
+              "threshold_calculate_type": {
+                "enum": [
+                  "UNIQUE",
+                  "ALL"
+                ],
+                "title": "Threshold Calculate Type",
+                "type": "string"
+              },
+              "threshold_type": {
+                "enum": [
+                  "CHECK_EMPTY",
+                  "CHECK_GREATER_THAN",
+                  "CHECK_IN_RANGE"
+                ],
+                "title": "Threshold Type",
+                "type": "string"
+              },
+              "threshold_value_from": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Threshold Value From"
+              },
+              "threshold_value_to": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Threshold Value To"
+              }
+            },
+            "required": [
+              "classifier_name",
+              "predefined",
+              "position",
+              "threshold_type",
+              "threshold_calculate_type"
+            ],
+            "title": "ExceptionClassifierInput",
+            "type": "object"
+          },
+          "ExceptionRuleInput": {
+            "additionalProperties": false,
+            "properties": {
+              "classifiers": {
+                "items": {
+                  "$ref": "#/$defs/ExceptionClassifierInput"
+                },
+                "title": "Classifiers",
+                "type": "array"
+              },
+              "condition_enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Condition Enabled",
+                "type": "string"
+              },
+              "condition_relation_type": {
+                "enum": [
+                  "AND",
+                  "OR",
+                  "CUSTOMIZED"
+                ],
+                "title": "Condition Relation Type",
+                "type": "string"
+              },
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Description"
+              },
+              "destination_enabled": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "true",
+                      "false"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Destination Enabled"
+              },
+              "enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Enabled",
+                "type": "string"
+              },
+              "exception_rule_name": {
+                "title": "Exception Rule Name",
+                "type": "string"
+              },
+              "parts_count_type": {
+                "enum": [
+                  "CROSS_COUNT",
+                  "INTERNAL_COUNT"
+                ],
+                "title": "Parts Count Type",
+                "type": "string"
+              },
+              "severity_action": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ExceptionSeverityActionInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "source_enabled": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "true",
+                      "false"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Enabled"
+              }
+            },
+            "required": [
+              "exception_rule_name",
+              "enabled",
+              "parts_count_type",
+              "condition_relation_type",
+              "condition_enabled",
+              "classifiers"
+            ],
+            "title": "ExceptionRuleInput",
+            "type": "object"
+          },
+          "ExceptionSeverityActionInput": {
+            "additionalProperties": false,
+            "properties": {
+              "classifier_details": {
+                "items": {
+                  "$ref": "#/$defs/ExceptionClassifierDetailInput"
+                },
+                "title": "Classifier Details",
+                "type": "array"
+              },
+              "max_matches": {
+                "enum": [
+                  "GREATEST_NUMBER",
+                  "SUM_ALL"
+                ],
+                "title": "Max Matches",
+                "type": "string"
+              }
+            },
+            "required": [
+              "max_matches",
+              "classifier_details"
+            ],
+            "title": "ExceptionSeverityActionInput",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "exception_rules": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ExceptionRuleInput"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exception Rules"
+          },
+          "parent_rule_name": {
+            "title": "Parent Rule Name",
+            "type": "string"
+          },
+          "policy_type": {
+            "enum": [
+              "DLP",
+              "DISCOVERY"
+            ],
+            "title": "Policy Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "parent_rule_name",
+          "policy_type"
+        ],
+        "title": "RuleExceptionsInput",
+        "type": "object"
+      },
+      "name": "upsert_rule_exceptions",
+      "stability": "beta"
+    }
+  ],
+  "auth": [
+    "SessionLogin"
+  ],
+  "capabilities": [
+    "FindingSource",
+    "TelemetrySearch",
+    "Enforcer"
+  ],
+  "config_schema": {
+    "$defs": {
+      "SecretRef": {
+        "additionalProperties": false,
+        "description": "An opaque credential-broker reference, never secret material.",
+        "properties": {
+          "ref": {
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "ref"
+        ],
+        "title": "SecretRef",
+        "type": "object",
+        "writeOnly": true
+      }
+    },
+    "additionalProperties": false,
+    "description": "Forcepoint DLP Manager credentials and bounded incremental-sync settings.",
+    "properties": {
+      "allow_plain_http_loopback": {
+        "default": false,
+        "title": "Allow Plain Http Loopback",
+        "type": "boolean"
+      },
+      "base_url": {
+        "title": "Base Url",
+        "type": "string"
+      },
+      "ca_bundle_pem": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Ca Bundle Pem"
+      },
+      "client_cert": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "writeOnly": true
+      },
+      "client_key": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SecretRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "writeOnly": true
+      },
+      "incident_type": {
+        "default": "INCIDENTS",
+        "enum": [
+          "INCIDENTS",
+          "DISCOVERY"
+        ],
+        "title": "Incident Type",
+        "type": "string"
+      },
+      "initial_lookback_days": {
+        "default": 7,
+        "maximum": 365,
+        "minimum": 1,
+        "title": "Initial Lookback Days",
+        "type": "integer"
+      },
+      "manager_timezone": {
+        "default": "UTC",
+        "title": "Manager Timezone",
+        "type": "string"
+      },
+      "overlap_s": {
+        "default": 300,
+        "maximum": 86400,
+        "minimum": 0,
+        "title": "Overlap S",
+        "type": "integer"
+      },
+      "password": {
+        "$ref": "#/$defs/SecretRef",
+        "writeOnly": true
+      },
+      "proxy_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Proxy Url"
+      },
+      "timeout_s": {
+        "default": 30,
+        "exclusiveMinimum": 0,
+        "title": "Timeout S",
+        "type": "number"
+      },
+      "username": {
+        "minLength": 1,
+        "title": "Username",
+        "type": "string"
+      },
+      "write_enabled": {
+        "default": false,
+        "title": "Write Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "base_url",
+      "username",
+      "password"
+    ],
+    "title": "ForcepointDlpConfig",
+    "type": "object"
+  },
+  "flows": [
+    "F-131",
+    "F-132"
+  ],
+  "format_version": 1,
+  "importers": [],
+  "kind": "forcepoint_dlp",
+  "license": "AGPL-3.0-only",
+  "operations": [
+    {
+      "capability": "TelemetrySearch",
+      "classification": "read",
+      "egress_class": "internal",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "POST /dlp/rest/v1/incidents/ arguments.\n\nThe root guide requires ID mode or filter mode, not both. The parameter table instead says\nfilters are ignored when IDs are present; this model follows the safer root-level rejection.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "AUDITED",
+                  "QUARANTINED",
+                  "BLOCKED",
+                  "ENCRYPTED",
+                  "RELEASED",
+                  "ESG_ACTION",
+                  "QUARANTINE_WITH_NOTE",
+                  "UNSHARE_EXTERNAL",
+                  "UNSHARE_ALL",
+                  "UNSHARE_INTERNAL"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Action"
+          },
+          "analyzed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Analyzed By"
+          },
+          "assigned_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assigned To"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "EMAIL",
+                  "ENDPOINT_EMAIL",
+                  "FTP",
+                  "HTTP",
+                  "HTTPS",
+                  "ENDPOINT_HTTP",
+                  "ENDPOINT_HTTPS",
+                  "ENDPOINT_PRINTING",
+                  "ENDPOINT_APPLICATION",
+                  "ENDPOINT_REMOVABLE_MEDIA",
+                  "ENDPOINT_LAN",
+                  "ENDPOINT_DISCOVERY",
+                  "CASB_REAL_TIME",
+                  "CASB_NEAR_REAL_TIME",
+                  "CASB_DISCOVERY"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Channel"
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Destination"
+          },
+          "detected_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detected By"
+          },
+          "endpoint_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "LAPTOP",
+                  "DESKTOP",
+                  "NA"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Endpoint Type"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Event Id"
+          },
+          "from_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "From Date"
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "maxItems": 1000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ids"
+          },
+          "policies": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Policies"
+          },
+          "remove_ignored_incidents": {
+            "default": false,
+            "title": "Remove Ignored Incidents",
+            "type": "boolean"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "HIGH",
+                  "MEDIUM",
+                  "LOW"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Severity"
+          },
+          "sort_by": {
+            "anyOf": [
+              {
+                "const": "INSERT_DATE",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sort By"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tag"
+          },
+          "to_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "To Date"
+          },
+          "type": {
+            "enum": [
+              "INCIDENTS",
+              "DISCOVERY"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "GetIncidentsArgs",
+        "type": "object"
+      },
+      "name": "get_incidents",
+      "output_schema": {
+        "$defs": {
+          "ForcepointClassifier": {
+            "additionalProperties": true,
+            "properties": {
+              "classifier_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Classifier Name"
+              },
+              "number_matches": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Number Matches"
+              }
+            },
+            "title": "ForcepointClassifier",
+            "type": "object"
+          },
+          "ForcepointIncident": {
+            "additionalProperties": true,
+            "description": "One incident with every field in the guide's incident and child-object tables.\n\n``source`` and ``sources`` are deliberately separate: the output table says ``sources`` while\nthe example says ``source``. ``violation_triggers`` likewise accepts both the documented array\nand the numeric value in the guide's example. Neither contradiction is normalized away.",
+            "properties": {
+              "action": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Action"
+              },
+              "analyzed_by": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analyzed By"
+              },
+              "assigned_to": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Assigned To"
+              },
+              "channel": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Channel"
+              },
+              "destination": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Destination"
+              },
+              "details": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Details"
+              },
+              "detected_by": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Detected By"
+              },
+              "endpoint_type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Endpoint Type"
+              },
+              "event_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Event Id"
+              },
+              "event_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Event Time"
+              },
+              "file_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "File Name"
+              },
+              "file_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "File Path"
+              },
+              "history": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/ForcepointIncidentHistory"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "History"
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Id"
+              },
+              "ignored_incidents": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Ignored Incidents"
+              },
+              "incident_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Incident Time"
+              },
+              "maximum_matches": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Maximum Matches"
+              },
+              "partition_index": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Partition Index"
+              },
+              "policies": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Policies"
+              },
+              "released_incident": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Released Incident"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Severity"
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ForcepointIncidentSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "sources": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/ForcepointIncidentSource"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "$ref": "#/$defs/ForcepointIncidentSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sources"
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Status"
+              },
+              "tag": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Tag"
+              },
+              "transaction_size": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Transaction Size"
+              },
+              "violation_triggers": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/ForcepointViolationTrigger"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Violation Triggers"
+              }
+            },
+            "title": "ForcepointIncident",
+            "type": "object"
+          },
+          "ForcepointIncidentHistory": {
+            "additionalProperties": true,
+            "properties": {
+              "admin_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Admin Name"
+              },
+              "comments": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Comments"
+              },
+              "task_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Task Name"
+              },
+              "update_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Update Time"
+              }
+            },
+            "title": "ForcepointIncidentHistory",
+            "type": "object"
+          },
+          "ForcepointIncidentSource": {
+            "additionalProperties": true,
+            "properties": {
+              "business_unit": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Business Unit"
+              },
+              "department": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Department"
+              },
+              "dn": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Dn"
+              },
+              "email_address": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Email Address"
+              },
+              "host_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Host Name"
+              },
+              "ip_address": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Ip Address"
+              },
+              "login_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Login Name"
+              },
+              "manager": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Manager"
+              },
+              "nt_domain": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Nt Domain"
+              },
+              "risk_level": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Risk Level"
+              }
+            },
+            "title": "ForcepointIncidentSource",
+            "type": "object"
+          },
+          "ForcepointViolationTrigger": {
+            "additionalProperties": true,
+            "properties": {
+              "classifiers": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/ForcepointClassifier"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Classifiers"
+              },
+              "policy_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Policy Name"
+              },
+              "rule_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rule Name"
+              }
+            },
+            "title": "ForcepointViolationTrigger",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "incidents": {
+            "items": {
+              "$ref": "#/$defs/ForcepointIncident"
+            },
+            "title": "Incidents",
+            "type": "array"
+          },
+          "not_found_ids": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "title": "Not Found Ids",
+            "type": "array"
+          },
+          "total_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Total Count"
+          },
+          "total_returned": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Total Returned"
+          }
+        },
+        "title": "IncidentListResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "Enforcer",
+      "classification": "read",
+      "egress_class": "internal",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "policyName": {
+            "title": "Policyname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policyName"
+        ],
+        "title": "PolicyNameArgs",
+        "type": "object"
+      },
+      "name": "get_policy_rules",
+      "output_schema": {
+        "$defs": {
+          "PolicyClassifier": {
+            "additionalProperties": true,
+            "properties": {
+              "analyzed_custom_header": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analyzed Custom Header"
+              },
+              "analyzed_specific_fields": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": [
+                        "SUBJECT",
+                        "BODY",
+                        "ATTACHMENT",
+                        "FILE",
+                        "BCC",
+                        "CC",
+                        "TO",
+                        "FROM",
+                        "SENT",
+                        "PRIORITY",
+                        "CONTENT_DESCRIPTOR",
+                        "HTTP_HEADERS",
+                        "METADATA",
+                        "HTTP_GET",
+                        "AGENT_DESTINATION",
+                        "OTHER",
+                        "BY_PASS_FIELD",
+                        "FORENSICS",
+                        "FORM_DATA",
+                        "MIME_HEADERS",
+                        "MESSAGE_ID",
+                        "FORM_URL_ENCODED",
+                        "MIME_X_HEADERS"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analyzed Specific Fields"
+              },
+              "classifier_name": {
+                "title": "Classifier Name",
+                "type": "string"
+              },
+              "position": {
+                "title": "Position",
+                "type": "integer"
+              },
+              "predefined": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Predefined",
+                "type": "string"
+              },
+              "threshold_calculate_type": {
+                "enum": [
+                  "UNIQUE",
+                  "ALL"
+                ],
+                "title": "Threshold Calculate Type",
+                "type": "string"
+              },
+              "threshold_type": {
+                "enum": [
+                  "CHECK_EMPTY",
+                  "CHECK_GREATER_THAN",
+                  "CHECK_IN_RANGE"
+                ],
+                "title": "Threshold Type",
+                "type": "string"
+              },
+              "threshold_value_from": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Threshold Value From"
+              },
+              "threshold_value_to": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Threshold Value To"
+              }
+            },
+            "required": [
+              "classifier_name",
+              "predefined",
+              "position",
+              "threshold_type",
+              "threshold_calculate_type"
+            ],
+            "title": "PolicyClassifier",
+            "type": "object"
+          },
+          "PolicyLevel": {
+            "additionalProperties": true,
+            "properties": {
+              "data_type": {
+                "title": "Data Type",
+                "type": "string"
+              },
+              "level": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "title": "Level"
+              }
+            },
+            "required": [
+              "level",
+              "data_type"
+            ],
+            "title": "PolicyLevel",
+            "type": "object"
+          },
+          "PolicyOwner": {
+            "additionalProperties": true,
+            "properties": {
+              "admin": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Admin",
+                "type": "string"
+              },
+              "email": {
+                "title": "Email",
+                "type": "string"
+              }
+            },
+            "required": [
+              "email",
+              "admin"
+            ],
+            "title": "PolicyOwner",
+            "type": "object"
+          },
+          "PolicyRule": {
+            "additionalProperties": true,
+            "properties": {
+              "classifiers": {
+                "items": {
+                  "$ref": "#/$defs/PolicyClassifier"
+                },
+                "title": "Classifiers",
+                "type": "array"
+              },
+              "condition_relation_type": {
+                "enum": [
+                  "AND",
+                  "OR",
+                  "CUSTOMIZED"
+                ],
+                "title": "Condition Relation Type",
+                "type": "string"
+              },
+              "custom_expression": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Custom Expression"
+              },
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Description"
+              },
+              "enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Enabled",
+                "type": "string"
+              },
+              "parts_count_type": {
+                "enum": [
+                  "CROSS_COUNT",
+                  "INTERNAL_COUNT"
+                ],
+                "title": "Parts Count Type",
+                "type": "string"
+              },
+              "rule_name": {
+                "title": "Rule Name",
+                "type": "string"
+              }
+            },
+            "required": [
+              "rule_name",
+              "enabled",
+              "parts_count_type",
+              "condition_relation_type",
+              "classifiers"
+            ],
+            "title": "PolicyRule",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "dlp_version": {
+            "title": "Dlp Version",
+            "type": "string"
+          },
+          "owners": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/PolicyOwner"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owners"
+          },
+          "policy_level": {
+            "$ref": "#/$defs/PolicyLevel"
+          },
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "predefined_policy": {
+            "enum": [
+              "true",
+              "false"
+            ],
+            "title": "Predefined Policy",
+            "type": "string"
+          },
+          "predefined_policy_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Predefined Policy Name"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/PolicyRule"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy_name",
+          "predefined_policy",
+          "dlp_version",
+          "policy_level",
+          "rules"
+        ],
+        "title": "PolicyRulesResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "Enforcer",
+      "classification": "read",
+      "egress_class": "internal",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "ruleName": {
+            "title": "Rulename",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "DLP",
+              "DISCOVERY"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "ruleName"
+        ],
+        "title": "RuleExceptionsArgs",
+        "type": "object"
+      },
+      "name": "get_rule_exception_details",
+      "output_schema": {
+        "$defs": {
+          "ExceptionChannel": {
+            "additionalProperties": true,
+            "properties": {
+              "channel_type": {
+                "enum": [
+                  "EMAIL",
+                  "ENDPOINT_EMAIL",
+                  "FTP",
+                  "IM",
+                  "HTTP",
+                  "HTTPS",
+                  "GENERIC_TEXT",
+                  "ENDPOINT_HTTP",
+                  "ENDPOINT_HTTPS",
+                  "NETWORK_PRINTING",
+                  "ENDPOINT_PRINTING",
+                  "ENDPOINT_APPLICATION",
+                  "ENDPOINT_REMOVABLE_MEDIA",
+                  "ENDPOINT_LAN",
+                  "MOBILE_AIRSYNC",
+                  "EFSS",
+                  "CASB_REAL_TIME",
+                  "CASB_NEAR_REAL_TIME"
+                ],
+                "title": "Channel Type",
+                "type": "string"
+              },
+              "enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Enabled",
+                "type": "string"
+              },
+              "resources": {
+                "items": {
+                  "$ref": "#/$defs/PolicyResource"
+                },
+                "title": "Resources",
+                "type": "array"
+              },
+              "user_operations": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "FILE_UPLOADING_ATTACHING",
+                      "FILE_DOWNLOADING",
+                      "UNRECOGNIZED_FILE_SHARING",
+                      "EXTERNAL_FILE_SHARING"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "User Operations"
+              }
+            },
+            "required": [
+              "channel_type",
+              "enabled",
+              "resources"
+            ],
+            "title": "ExceptionChannel",
+            "type": "object"
+          },
+          "ExceptionClassifier": {
+            "additionalProperties": true,
+            "properties": {
+              "analyzed_custom_header": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analyzed Custom Header"
+              },
+              "analyzed_specific_fields": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": [
+                        "METADATA",
+                        "TO",
+                        "SUBJECT",
+                        "ATTACHMENT",
+                        "MIME_HEADERS",
+                        "BODY",
+                        "BCC",
+                        "CC",
+                        "FROM"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analyzed Specific Fields"
+              },
+              "classifier_name": {
+                "title": "Classifier Name",
+                "type": "string"
+              },
+              "position": {
+                "title": "Position",
+                "type": "integer"
+              },
+              "predefined": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Predefined",
+                "type": "string"
+              },
+              "threshold_calculate_type": {
+                "enum": [
+                  "UNIQUE",
+                  "ALL"
+                ],
+                "title": "Threshold Calculate Type",
+                "type": "string"
+              },
+              "threshold_type": {
+                "enum": [
+                  "CHECK_EMPTY",
+                  "CHECK_GREATER_THAN",
+                  "CHECK_IN_RANGE"
+                ],
+                "title": "Threshold Type",
+                "type": "string"
+              },
+              "threshold_value_from": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Threshold Value From"
+              },
+              "threshold_value_to": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Threshold Value To"
+              }
+            },
+            "required": [
+              "classifier_name",
+              "predefined",
+              "position",
+              "threshold_type",
+              "threshold_calculate_type"
+            ],
+            "title": "ExceptionClassifier",
+            "type": "object"
+          },
+          "ExceptionClassifierDetail": {
+            "additionalProperties": true,
+            "properties": {
+              "action_plan": {
+                "title": "Action Plan",
+                "type": "string"
+              },
+              "number_of_matches": {
+                "title": "Number Of Matches",
+                "type": "integer"
+              },
+              "selected": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Selected",
+                "type": "string"
+              },
+              "severity_type": {
+                "enum": [
+                  "LOW",
+                  "MEDIUM",
+                  "HIGH"
+                ],
+                "title": "Severity Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selected",
+              "number_of_matches",
+              "severity_type",
+              "action_plan"
+            ],
+            "title": "ExceptionClassifierDetail",
+            "type": "object"
+          },
+          "ExceptionRule": {
+            "additionalProperties": true,
+            "properties": {
+              "classifiers": {
+                "items": {
+                  "$ref": "#/$defs/ExceptionClassifier"
+                },
+                "title": "Classifiers",
+                "type": "array"
+              },
+              "condition_enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Condition Enabled",
+                "type": "string"
+              },
+              "condition_relation_type": {
+                "enum": [
+                  "AND",
+                  "OR",
+                  "CUSTOMIZED"
+                ],
+                "title": "Condition Relation Type",
+                "type": "string"
+              },
+              "custom_expression": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Custom Expression"
+              },
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Description"
+              },
+              "destination_enabled": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "true",
+                      "false"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Destination Enabled"
+              },
+              "enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Enabled",
+                "type": "string"
+              },
+              "exception_rule_name": {
+                "title": "Exception Rule Name",
+                "type": "string"
+              },
+              "parts_count_type": {
+                "enum": [
+                  "CROSS_COUNT",
+                  "INTERNAL_COUNT"
+                ],
+                "title": "Parts Count Type",
+                "type": "string"
+              },
+              "rule_destination": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ExceptionRuleDestination"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "rule_source": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RuleSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "severity_action": {
+                "$ref": "#/$defs/ExceptionSeverityAction"
+              },
+              "source_enabled": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "true",
+                      "false"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Enabled"
+              }
+            },
+            "required": [
+              "exception_rule_name",
+              "enabled",
+              "parts_count_type",
+              "condition_relation_type",
+              "condition_enabled",
+              "classifiers",
+              "severity_action"
+            ],
+            "title": "ExceptionRule",
+            "type": "object"
+          },
+          "ExceptionRuleDestination": {
+            "additionalProperties": true,
+            "properties": {
+              "channels": {
+                "items": {
+                  "$ref": "#/$defs/ExceptionChannel"
+                },
+                "title": "Channels",
+                "type": "array"
+              },
+              "email_monitor_directions": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "INCOMING",
+                      "OUTGOING",
+                      "INTERNAL"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "enum": [
+                        "INCOMING",
+                        "OUTGOING",
+                        "INTERNAL"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Email Monitor Directions"
+              }
+            },
+            "required": [
+              "channels"
+            ],
+            "title": "ExceptionRuleDestination",
+            "type": "object"
+          },
+          "ExceptionSeverityAction": {
+            "additionalProperties": true,
+            "properties": {
+              "classifier_details": {
+                "items": {
+                  "$ref": "#/$defs/ExceptionClassifierDetail"
+                },
+                "title": "Classifier Details",
+                "type": "array"
+              },
+              "max_matches": {
+                "enum": [
+                  "GREATEST_NUMBER",
+                  "SUM_ALL"
+                ],
+                "title": "Max Matches",
+                "type": "string"
+              }
+            },
+            "required": [
+              "max_matches",
+              "classifier_details"
+            ],
+            "title": "ExceptionSeverityAction",
+            "type": "object"
+          },
+          "PolicyResource": {
+            "additionalProperties": true,
+            "properties": {
+              "include": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Include",
+                "type": "string"
+              },
+              "resource_name": {
+                "title": "Resource Name",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "DIRECTORY_ENTRY_USER",
+                  "DIRECTORY_ENTRY_GROUP",
+                  "DIRECTORY_ENTRY_OU",
+                  "CUSTOM_USER",
+                  "NETWORK",
+                  "CUSTOM_COMPUTER",
+                  "DOMAIN",
+                  "BUSINESS_UNIT",
+                  "APPLICATION_GROUP",
+                  "ONLINE_APPLICATION_GROUP",
+                  "PRINTER",
+                  "DEVICE",
+                  "COUNTRY",
+                  "URL_CATEGORY",
+                  "CLOUD_APPLICATION"
+                ],
+                "title": "Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "resource_name",
+              "type",
+              "include"
+            ],
+            "title": "PolicyResource",
+            "type": "object"
+          },
+          "RuleSource": {
+            "additionalProperties": true,
+            "properties": {
+              "endpoint_channel_machine_type": {
+                "enum": [
+                  "ALL_MACHINES",
+                  "ALL_MACHINES_EXCEPT_LAPTOPS",
+                  "LAPTOPS_ONLY"
+                ],
+                "title": "Endpoint Channel Machine Type",
+                "type": "string"
+              },
+              "endpoint_connection_type": {
+                "enum": [
+                  "NONE",
+                  "ANYWARE",
+                  "CONNECTED_TO_CORPORATE_NETWORK",
+                  "NOT_CONNECTED_TO_CORPORATE_NETWORK"
+                ],
+                "title": "Endpoint Connection Type",
+                "type": "string"
+              },
+              "resources": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/PolicyResource"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Resources"
+              }
+            },
+            "required": [
+              "endpoint_channel_machine_type",
+              "endpoint_connection_type"
+            ],
+            "title": "RuleSource",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "exception_rules": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ExceptionRule"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exception Rules"
+          },
+          "parent_rule_name": {
+            "title": "Parent Rule Name",
+            "type": "string"
+          },
+          "policy_type": {
+            "enum": [
+              "DLP",
+              "DISCOVERY"
+            ],
+            "title": "Policy Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "parent_rule_name",
+          "policy_type"
+        ],
+        "title": "RuleExceptionDetailsResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "Enforcer",
+      "classification": "read",
+      "egress_class": "internal",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "policyName": {
+            "title": "Policyname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policyName"
+        ],
+        "title": "PolicyNameArgs",
+        "type": "object"
+      },
+      "name": "get_rule_severity_actions",
+      "output_schema": {
+        "$defs": {
+          "RiskAdaptiveProtection": {
+            "additionalProperties": true,
+            "properties": {
+              "action_plan": {
+                "title": "Action Plan",
+                "type": "string"
+              },
+              "risk_level": {
+                "enum": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5
+                ],
+                "title": "Risk Level",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "risk_level",
+              "action_plan"
+            ],
+            "title": "RiskAdaptiveProtection",
+            "type": "object"
+          },
+          "SeverityActionRule": {
+            "additionalProperties": true,
+            "properties": {
+              "classifier_details": {
+                "items": {
+                  "$ref": "#/$defs/SeverityClassifierDetail"
+                },
+                "title": "Classifier Details",
+                "type": "array"
+              },
+              "count_time_period": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "FIVE_MINUTES",
+                      "FIFTEEN_MINUTES",
+                      "THIRTY_MINUTES",
+                      "ONE_HOUR",
+                      "FOUR_HOURS",
+                      "EIGHT_HOURS",
+                      "TWENTY_FOUR_HOURS",
+                      "THREE_DAYS",
+                      "SEVEN_DAYS"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Count Time Period"
+              },
+              "count_time_period_window": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "FIVE_MINUTES",
+                      "FIFTEEN_MINUTES",
+                      "THIRTY_MINUTES",
+                      "ONE_HOUR",
+                      "FOUR_HOURS",
+                      "EIGHT_HOURS",
+                      "TWENTY_FOUR_HOURS",
+                      "THREE_DAYS",
+                      "SEVEN_DAYS"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Count Time Period Window"
+              },
+              "count_type": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "EVENTS",
+                      "UNIQUE_MATCHES",
+                      "MATCHES"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Count Type"
+              },
+              "max_matches": {
+                "enum": [
+                  "GREATEST_NUMBER",
+                  "SUM_ALL"
+                ],
+                "title": "Max Matches",
+                "type": "string"
+              },
+              "risk_adaptive_protection": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RiskAdaptiveProtection"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "risk_adaptive_protection_enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Risk Adaptive Protection Enabled",
+                "type": "string"
+              },
+              "rule_name": {
+                "title": "Rule Name",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "CUMULATIVE_CONDITION",
+                  "EVERY_MATCHED_CONDITION"
+                ],
+                "title": "Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "rule_name",
+              "type",
+              "max_matches",
+              "classifier_details",
+              "risk_adaptive_protection_enabled"
+            ],
+            "title": "SeverityActionRule",
+            "type": "object"
+          },
+          "SeverityClassifierDetail": {
+            "additionalProperties": true,
+            "properties": {
+              "action_plan": {
+                "title": "Action Plan",
+                "type": "string"
+              },
+              "number_of_matches": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "title": "Number Of Matches"
+              },
+              "selected": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Selected",
+                "type": "string"
+              },
+              "severity_type": {
+                "enum": [
+                  "LOW",
+                  "MEDIUM",
+                  "HIGH"
+                ],
+                "title": "Severity Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selected",
+              "number_of_matches",
+              "severity_type",
+              "action_plan"
+            ],
+            "title": "SeverityClassifierDetail",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/SeverityActionRule"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy_name",
+          "rules"
+        ],
+        "title": "PolicySeverityActionResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "Enforcer",
+      "classification": "read",
+      "egress_class": "internal",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "policyName": {
+            "title": "Policyname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policyName"
+        ],
+        "title": "PolicyNameArgs",
+        "type": "object"
+      },
+      "name": "get_rule_source_destinations",
+      "output_schema": {
+        "$defs": {
+          "PolicyChannel": {
+            "additionalProperties": true,
+            "properties": {
+              "channel_type": {
+                "enum": [
+                  "EMAIL",
+                  "ENDPOINT_EMAIL",
+                  "FTP",
+                  "IM",
+                  "HTTP",
+                  "HTTPS",
+                  "GENERIC_TEXT",
+                  "ENDPOINT_HTTP",
+                  "ENDPOINT_HTTPS",
+                  "NETWORK_PRINTING",
+                  "ENDPOINT_PRINTING",
+                  "ENDPOINT_APPLICATION",
+                  "ENDPOINT_REMOVABLE_MEDIA",
+                  "ENDPOINT_LAN",
+                  "MOBILE_AIRSYNC",
+                  "EFSS",
+                  "CASB_REAL_TIME",
+                  "CASB_NEAR_REAL_TIME"
+                ],
+                "title": "Channel Type",
+                "type": "string"
+              },
+              "enabled": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Enabled",
+                "type": "string"
+              },
+              "resources": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/PolicyResource"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Resources"
+              },
+              "user_operations": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "FILE_UPLOADING_ATTACHING",
+                      "FILE_DOWNLOADING",
+                      "UNRECOGNIZED_FILE_SHARING",
+                      "EXTERNAL_FILE_SHARING"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "User Operations"
+              }
+            },
+            "required": [
+              "channel_type",
+              "enabled"
+            ],
+            "title": "PolicyChannel",
+            "type": "object"
+          },
+          "PolicyResource": {
+            "additionalProperties": true,
+            "properties": {
+              "include": {
+                "enum": [
+                  "true",
+                  "false"
+                ],
+                "title": "Include",
+                "type": "string"
+              },
+              "resource_name": {
+                "title": "Resource Name",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "DIRECTORY_ENTRY_USER",
+                  "DIRECTORY_ENTRY_GROUP",
+                  "DIRECTORY_ENTRY_OU",
+                  "CUSTOM_USER",
+                  "NETWORK",
+                  "CUSTOM_COMPUTER",
+                  "DOMAIN",
+                  "BUSINESS_UNIT",
+                  "APPLICATION_GROUP",
+                  "ONLINE_APPLICATION_GROUP",
+                  "PRINTER",
+                  "DEVICE",
+                  "COUNTRY",
+                  "URL_CATEGORY",
+                  "CLOUD_APPLICATION"
+                ],
+                "title": "Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "resource_name",
+              "type",
+              "include"
+            ],
+            "title": "PolicyResource",
+            "type": "object"
+          },
+          "RuleDestination": {
+            "additionalProperties": true,
+            "properties": {
+              "channels": {
+                "items": {
+                  "$ref": "#/$defs/PolicyChannel"
+                },
+                "title": "Channels",
+                "type": "array"
+              },
+              "email_monitor_directions": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "INCOMING",
+                      "OUTGOING",
+                      "INTERNAL"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "enum": [
+                        "INCOMING",
+                        "OUTGOING",
+                        "INTERNAL"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Email Monitor Directions"
+              }
+            },
+            "required": [
+              "channels"
+            ],
+            "title": "RuleDestination",
+            "type": "object"
+          },
+          "RuleSource": {
+            "additionalProperties": true,
+            "properties": {
+              "endpoint_channel_machine_type": {
+                "enum": [
+                  "ALL_MACHINES",
+                  "ALL_MACHINES_EXCEPT_LAPTOPS",
+                  "LAPTOPS_ONLY"
+                ],
+                "title": "Endpoint Channel Machine Type",
+                "type": "string"
+              },
+              "endpoint_connection_type": {
+                "enum": [
+                  "NONE",
+                  "ANYWARE",
+                  "CONNECTED_TO_CORPORATE_NETWORK",
+                  "NOT_CONNECTED_TO_CORPORATE_NETWORK"
+                ],
+                "title": "Endpoint Connection Type",
+                "type": "string"
+              },
+              "resources": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/PolicyResource"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Resources"
+              }
+            },
+            "required": [
+              "endpoint_channel_machine_type",
+              "endpoint_connection_type"
+            ],
+            "title": "RuleSource",
+            "type": "object"
+          },
+          "SourceDestinationRule": {
+            "additionalProperties": true,
+            "properties": {
+              "rule_destination": {
+                "$ref": "#/$defs/RuleDestination"
+              },
+              "rule_name": {
+                "title": "Rule Name",
+                "type": "string"
+              },
+              "rule_source": {
+                "$ref": "#/$defs/RuleSource"
+              }
+            },
+            "required": [
+              "rule_name",
+              "rule_source",
+              "rule_destination"
+            ],
+            "title": "SourceDestinationRule",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/SourceDestinationRule"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy_name",
+          "rules"
+        ],
+        "title": "PolicySourceDestinationResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "Enforcer",
+      "classification": "read",
+      "egress_class": "internal",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "DLP",
+              "DISCOVERY"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "EnabledPoliciesArgs",
+        "type": "object"
+      },
+      "name": "list_enabled_policies",
+      "output_schema": {
+        "additionalProperties": true,
+        "properties": {
+          "enabled_policies": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Enabled Policies"
+          },
+          "total_enabled_policies": {
+            "title": "Total Enabled Policies",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_enabled_policies"
+        ],
+        "title": "EnabledPoliciesResult",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "Enforcer",
+      "classification": "read",
+      "egress_class": "internal",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "DLP",
+              "DISCOVERY"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "EnabledPoliciesArgs",
+        "type": "object"
+      },
+      "name": "list_rule_exceptions",
+      "output_schema": {
+        "$defs": {
+          "ExceptionRuleSummary": {
+            "additionalProperties": true,
+            "properties": {
+              "exception_rule_names": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Exception Rule Names",
+                "type": "array"
+              },
+              "policy_name": {
+                "title": "Policy Name",
+                "type": "string"
+              },
+              "rule_name": {
+                "title": "Rule Name",
+                "type": "string"
+              }
+            },
+            "required": [
+              "policy_name",
+              "rule_name",
+              "exception_rule_names"
+            ],
+            "title": "ExceptionRuleSummary",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "exception_rules": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ExceptionRuleSummary"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exception Rules"
+          },
+          "number_of_exception_rules": {
+            "title": "Number Of Exception Rules",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number_of_exception_rules"
+        ],
+        "title": "AllRuleExceptionsResult",
+        "type": "object"
+      }
+    }
+  ],
+  "owner": "@icuhub/maintainers",
+  "record_types": [],
+  "scopes": [
+    {
+      "name": "incident_read",
+      "probe": "POST /dlp/rest/v1/incidents with one incident ID",
+      "required_by": [
+        "FindingSource",
+        "TelemetrySearch"
+      ]
+    },
+    {
+      "name": "policy_read",
+      "probe": "GET /dlp/rest/v1/policy/enabled-names?type=<policy type>",
+      "required_by": [
+        "Enforcer"
+      ]
+    },
+    {
+      "name": "incident_write",
+      "probe": "Not probed: POST /dlp/rest/v1/incidents/update mutates incidents",
+      "required_by": [
+        "Enforcer"
+      ]
+    },
+    {
+      "name": "policy_write",
+      "probe": "Not probed: policy import POSTs mutate enforcement",
+      "required_by": [
+        "Enforcer"
+      ]
+    }
+  ],
+  "sdk": ">=1,<2",
+  "streams": [
+    {
+      "capability": "FindingSource",
+      "cursor": "time_id",
+      "mapper_version": 1,
+      "modes": [
+        "incremental",
+        "full"
+      ],
+      "name": "incidents",
+      "ocsf_class": 2006,
+      "record_type": null,
+      "requires_target": false,
+      "stability": "beta"
+    }
+  ],
+  "support": "core",
+  "version": "0.1.0",
+  "webhooks": []
+}
