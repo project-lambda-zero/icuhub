@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from datetime import datetime
 from typing import Any, Literal
 
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validat
 __all__ = [
     "ActionOutcome",
     "ActionPlan",
+    "ActionSubmission",
     "CapabilityHealth",
     "ConnectorConfig",
     "HealthReport",
@@ -156,6 +158,16 @@ class WebhookDelivery(BaseModel):
         if self.received_at.tzinfo is None or self.received_at.utcoffset() is None:
             raise ValueError("received_at must be timezone-aware")
         return self
+
+
+class ActionSubmission(BaseModel):
+    """Durable action identifier returned when a write is admitted; execution remains asynchronous."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action_id: uuid.UUID
+    state: str
+    correlation_id: str
 
 
 class ActionPlan(BaseModel):

@@ -699,6 +699,58 @@ def _use_consumer(
     return caller
 
 
+def test_enable_non_destructive_writes_preserves_config_secrets_and_other_connections(
+    asgi: Any, api_env: Any
+) -> None:
+    call = asgi(api_env["app"])
+    connection_ids: list[uuid.UUID] = []
+    for slug in ("fortify-selected", "fortify-unselected"):
+        headers, payload = _json(
+            {
+                "kind": "fortify_ssc",
+                "slug": slug,
+                "display_name": slug,
+                "config": {
+                    "base_url": "https://ssc.example.test",
+                    "timeout_s": 17,
+                    "write_enabled": False,
+                    "destructive_enabled": False,
+                },
+                "secrets": {"api_token": f"{slug}-secret"},
+            }
+        )
+        status, _, body = call("POST", "/v1/connections", _auth(api_env["user_token"], **headers), payload)
+        assert status == 201, body
+        connection_ids.append(uuid.UUID(json.loads(body)["id"]))
+
+    async def configs() -> dict[uuid.UUID, dict[str, Any]]:
+        async with session_scope(api_env["tenant_id"], user_id=api_env["user_id"]) as session:
+            return {
+                connection_id: dict((await session.get(Connection, connection_id)).config_json)
+                for connection_id in connection_ids
+            }
+
+    before = asyncio.run(configs())
+    _use_consumer(api_env, {"connections:manage"}, (connection_ids[0],))
+    headers, payload = _json({"write_enabled": True, "allowed_operations": ["audit_issue"]})
+    status, _, body = call("PATCH", f"/v1/connections/{connection_ids[1]}", headers, payload)
+    assert status == 404, body
+    status, _, body = call("PATCH", f"/v1/connections/{connection_ids[0]}", headers, payload)
+    assert status == 200, body
+    assert json.loads(body)["allowed_operations"] == ["audit_issue"]
+
+    after = asyncio.run(configs())
+    selected_before = before[connection_ids[0]]
+    selected_after = after[connection_ids[0]]
+    assert selected_after["write_enabled"] is True
+    assert selected_after["destructive_enabled"] is False
+    assert selected_after["api_token"] == selected_before["api_token"]
+    assert {key: value for key, value in selected_after.items() if key != "write_enabled"} == {
+        key: value for key, value in selected_before.items() if key != "write_enabled"
+    }
+    assert after[connection_ids[1]] == before[connection_ids[1]]
+
+
 def test_read_only_delegated_rest_caller_cannot_mutate(asgi: Any, api_env: Any) -> None:
     call = asgi(api_env["app"])
     headers, payload = _json(_connection_body("sample_tracker_core", "tracker-read-only"))
@@ -752,6 +804,11 @@ def test_action_status_follows_current_grant_connection_selection(asgi: Any, api
     _use_consumer(api_env, {"actions:execute"}, (connection_ids[0],))
     status, _, body = call("GET", f"/v1/actions/{action_id}")
     assert status == 200, body
+    selected_status = json.loads(body)
+    assert selected_status["plan"]["diff"] == {"summary": "selected action"}
+    assert selected_status["plan"]["preconditions"] == {}
+    assert "args_json" not in selected_status
+    assert "request" not in selected_status["plan"]
     _use_consumer(api_env, {"actions:execute"}, (connection_ids[1],))
     status, _, body = call("GET", f"/v1/actions/{action_id}")
     assert status == 404, body

@@ -165,6 +165,19 @@
             "title": "Content Type",
             "type": "string"
           },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
           "monitor_apps": {
             "default": "ALL",
             "enum": [
@@ -324,6 +337,108 @@
         "type": "object"
       },
       "name": "set_issue_suppression",
+      "stability": "beta"
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "write",
+      "idempotency": "natural_key",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "default": true,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "allow_insecure_tls": {
+            "default": false,
+            "title": "Allow Insecure Tls",
+            "type": "boolean"
+          },
+          "content_type": {
+            "const": "JSON",
+            "default": "JSON",
+            "title": "Content Type",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "monitor_apps": {
+            "default": "ALL",
+            "enum": [
+              "ALL",
+              "CUSTOM"
+            ],
+            "title": "Monitor Apps",
+            "type": "string"
+          },
+          "monitor_events": {
+            "default": "ALL",
+            "enum": [
+              "ALL",
+              "CUSTOM"
+            ],
+            "title": "Monitor Events",
+            "type": "string"
+          },
+          "monitored_app_version_events": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Monitored App Version Events",
+            "type": "array"
+          },
+          "monitored_app_version_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Monitored App Version Ids",
+            "type": "array"
+          },
+          "monitored_global_events": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Monitored Global Events",
+            "type": "array"
+          },
+          "object_version": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Object Version",
+            "type": "integer"
+          },
+          "url": {
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          },
+          "webhook_id": {
+            "minimum": 1,
+            "title": "Webhook Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "url",
+          "webhook_id"
+        ],
+        "title": "UpdateWebhookArgs",
+        "type": "object"
+      },
+      "name": "update_webhook",
       "stability": "beta"
     },
     {
@@ -1194,6 +1309,173 @@
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "webhook_id": {
+            "minimum": 1,
+            "title": "Webhook Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "webhook_id"
+        ],
+        "title": "WebhookArgs",
+        "type": "object"
+      },
+      "name": "get_webhook",
+      "output_schema": {
+        "$defs": {
+          "WebhookDefinitionRecord": {
+            "properties": {
+              "active": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Active"
+              },
+              "allowInsecureTLS": {
+                "default": false,
+                "title": "Allowinsecuretls",
+                "type": "boolean"
+              },
+              "contentType": {
+                "const": "JSON",
+                "title": "Contenttype",
+                "type": "string"
+              },
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Description"
+              },
+              "id": {
+                "minimum": 1,
+                "title": "Id",
+                "type": "integer"
+              },
+              "lastStatus": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "NONE",
+                      "SUCCESS",
+                      "FAILED"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Laststatus"
+              },
+              "monitorApps": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "ALL",
+                      "CUSTOM"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Monitorapps"
+              },
+              "monitorEvents": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "ALL",
+                      "CUSTOM"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Monitorevents"
+              },
+              "monitoredAppVersionEvents": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Monitoredappversionevents",
+                "type": "array"
+              },
+              "monitoredAppVersionIds": {
+                "items": {
+                  "type": "integer"
+                },
+                "title": "Monitoredappversionids",
+                "type": "array"
+              },
+              "monitoredGlobalEvents": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Monitoredglobalevents",
+                "type": "array"
+              },
+              "objectVersion": {
+                "minimum": 0,
+                "title": "Objectversion",
+                "type": "integer"
+              },
+              "url": {
+                "minLength": 1,
+                "title": "Url",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "objectVersion",
+              "contentType",
+              "url"
+            ],
+            "title": "WebhookDefinitionRecord",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "webhook": {
+            "$ref": "#/$defs/WebhookDefinitionRecord"
+          }
+        },
+        "required": [
+          "webhook"
+        ],
+        "title": "WebhookOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
           "delivery_id": {
             "minimum": 1,
             "title": "Delivery Id",
@@ -1288,6 +1570,113 @@
           "delivery"
         ],
         "title": "WebhookDeliveryOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 200,
+            "maximum": 1000,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "max_pages": {
+            "default": 100,
+            "maximum": 10000,
+            "minimum": 1,
+            "title": "Max Pages",
+            "type": "integer"
+          },
+          "project_version_id": {
+            "minimum": 1,
+            "title": "Project Version Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project_version_id"
+        ],
+        "title": "ArtifactListArgs",
+        "type": "object"
+      },
+      "name": "list_artifacts",
+      "output_schema": {
+        "$defs": {
+          "ArtifactStatus": {
+            "properties": {
+              "allowPurge": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Allowpurge"
+              },
+              "id": {
+                "minimum": 1,
+                "title": "Id",
+                "type": "integer"
+              },
+              "indexed": {
+                "default": false,
+                "title": "Indexed",
+                "type": "boolean"
+              },
+              "projectVersionId": {
+                "minimum": 1,
+                "title": "Projectversionid",
+                "type": "integer"
+              },
+              "purged": {
+                "default": false,
+                "title": "Purged",
+                "type": "boolean"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              },
+              "versionNumber": {
+                "minimum": 0,
+                "title": "Versionnumber",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "projectVersionId",
+              "status",
+              "versionNumber"
+            ],
+            "title": "ArtifactStatus",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/$defs/ArtifactStatus"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "artifacts"
+        ],
+        "title": "ArtifactListOutput",
         "type": "object"
       }
     },
@@ -1398,6 +1787,124 @@
           "comments"
         ],
         "title": "IssueCommentOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 200,
+            "maximum": 1000,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "max_pages": {
+            "default": 100,
+            "maximum": 10000,
+            "minimum": 1,
+            "title": "Max Pages",
+            "type": "integer"
+          }
+        },
+        "title": "CustomTagListArgs",
+        "type": "object"
+      },
+      "name": "list_custom_tags",
+      "output_schema": {
+        "$defs": {
+          "CustomTagRecord": {
+            "properties": {
+              "guid": {
+                "minLength": 1,
+                "title": "Guid",
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "title": "Name",
+                "type": "string"
+              },
+              "objectVersion": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Objectversion"
+              },
+              "tagType": {
+                "minLength": 1,
+                "title": "Tagtype",
+                "type": "string"
+              },
+              "valueList": {
+                "items": {
+                  "$ref": "#/$defs/CustomTagValueRecord"
+                },
+                "maxItems": 1000,
+                "title": "Valuelist",
+                "type": "array"
+              }
+            },
+            "required": [
+              "guid",
+              "name",
+              "tagType"
+            ],
+            "title": "CustomTagRecord",
+            "type": "object"
+          },
+          "CustomTagValueRecord": {
+            "properties": {
+              "customTagValueGuid": {
+                "minLength": 1,
+                "title": "Customtagvalueguid",
+                "type": "string"
+              },
+              "defaultValue": {
+                "default": false,
+                "title": "Defaultvalue",
+                "type": "boolean"
+              },
+              "value": {
+                "minLength": 1,
+                "title": "Value",
+                "type": "string"
+              }
+            },
+            "required": [
+              "customTagValueGuid",
+              "value"
+            ],
+            "title": "CustomTagValueRecord",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "custom_tags": {
+            "items": {
+              "$ref": "#/$defs/CustomTagRecord"
+            },
+            "title": "Custom Tags",
+            "type": "array"
+          }
+        },
+        "required": [
+          "custom_tags"
+        ],
+        "title": "CustomTagListOutput",
         "type": "object"
       }
     },
@@ -1533,6 +2040,27 @@
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "fields": {
+            "default": "all",
+            "maxLength": 2048,
+            "pattern": "^(?:all|[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*(?:,[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*)*)$",
+            "title": "Fields",
+            "type": "string"
+          },
+          "filter": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filter"
+          },
           "limit": {
             "default": 200,
             "maximum": 1000,
@@ -1547,10 +2075,38 @@
             "title": "Max Pages",
             "type": "integer"
           },
+          "orderby": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "pattern": "^[+-]?[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Orderby"
+          },
           "project_version_id": {
             "minimum": 1,
             "title": "Project Version Id",
             "type": "integer"
+          },
+          "q": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Q"
           }
         },
         "required": [
@@ -1708,6 +2264,13 @@
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "fields": {
+            "default": "all",
+            "maxLength": 2048,
+            "pattern": "^(?:all|[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*(?:,[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*)*)$",
+            "title": "Fields",
+            "type": "string"
+          },
           "include_inactive": {
             "default": true,
             "title": "Include Inactive",
@@ -1726,6 +2289,34 @@
             "minimum": 1,
             "title": "Max Pages",
             "type": "integer"
+          },
+          "orderby": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "pattern": "^[+-]?[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Orderby"
+          },
+          "q": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Q"
           }
         },
         "title": "ProjectVersionListArgs",

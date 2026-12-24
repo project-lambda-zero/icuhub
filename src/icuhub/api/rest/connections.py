@@ -65,6 +65,7 @@ class ConnectionUpdate(BaseModel):
     secrets: dict[str, str] | None = None
     allowed_operations: list[str] | None = None
     status: Literal["active", "paused", "disabled"] | None = None
+    write_enabled: bool | None = None
 
 
 class SecretRotation(BaseModel):
@@ -164,6 +165,7 @@ async def update(
         secrets=body.secrets,
         allowed_operations=body.allowed_operations,
         status=body.status,
+        write_enabled=body.write_enabled,
     )
     return ConnectionOut.of(row)
 

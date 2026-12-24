@@ -974,6 +974,42 @@
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "release_id": {
+            "pattern": "^[0-9]+$",
+            "title": "Release Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "release_id"
+        ],
+        "title": "ReleaseArgs",
+        "type": "object"
+      },
+      "name": "get_import_scan_session",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "record": {
+            "additionalProperties": true,
+            "title": "Record",
+            "type": "object"
+          }
+        },
+        "required": [
+          "record"
+        ],
+        "title": "VendorObjectOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
           "instance_id": {
             "maxLength": 128,
             "minLength": 1,
@@ -1265,6 +1301,13 @@
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "limit": {
+            "default": 50,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
           "modified_since": {
             "anyOf": [
               {
@@ -1277,6 +1320,13 @@
             ],
             "default": null,
             "title": "Modified Since"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
           }
         },
         "title": "ListApplicationsArgs",
@@ -1286,6 +1336,148 @@
       "output_schema": {
         "additionalProperties": false,
         "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "total_count": {
+            "minimum": 0,
+            "title": "Total Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "total_count"
+        ],
+        "title": "VendorListOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 50,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "release_id": {
+            "pattern": "^[0-9]+$",
+            "title": "Release Id",
+            "type": "string"
+          },
+          "scan_type": {
+            "default": "Static",
+            "enum": [
+              "Static",
+              "Dynamic",
+              "Mobile",
+              "Monitoring",
+              "Network",
+              "OpenSource"
+            ],
+            "title": "Scan Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "release_id"
+        ],
+        "title": "ListAssessmentTypesArgs",
+        "type": "object"
+      },
+      "name": "list_assessment_types",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
           "records": {
             "items": {
               "additionalProperties": true,
@@ -1333,6 +1525,20 @@
             ],
             "default": null,
             "title": "Data Export Type"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
           }
         },
         "title": "ListDataExportsArgs",
@@ -1342,6 +1548,389 @@
       "output_schema": {
         "additionalProperties": false,
         "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "total_count": {
+            "minimum": 0,
+            "title": "Total Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "total_count"
+        ],
+        "title": "VendorListOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "default": "ASC",
+            "enum": [
+              "ASC",
+              "DESC"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "id",
+                    "releaseId",
+                    "fisma",
+                    "nistsp800_53rev5",
+                    "severityString",
+                    "severity",
+                    "category",
+                    "kingdom",
+                    "owasp2017",
+                    "owasp2021",
+                    "owasp2023",
+                    "owaspAsvs4_0",
+                    "owaspAsvs5_0",
+                    "cwe",
+                    "cwetop25_2023",
+                    "cwetop25_2024",
+                    "package",
+                    "primaryLocation",
+                    "vulnId",
+                    "analysisType",
+                    "lineNumber",
+                    "hasComments",
+                    "assignedUser",
+                    "scantype",
+                    "subtype",
+                    "primaryLocationFull",
+                    "hasAttachments",
+                    "pci1_2",
+                    "pci2",
+                    "wasc24_2",
+                    "isSuppressed",
+                    "suppressedBy",
+                    "scanId",
+                    "pci3",
+                    "pci4",
+                    "pci401",
+                    "pcissf1",
+                    "stig6",
+                    "instanceId",
+                    "auditPendingAuditorStatus",
+                    "auditorStatus",
+                    "checkId",
+                    "closedDate",
+                    "closedStatus",
+                    "developerStatus",
+                    "falsePositiveChallenge",
+                    "introducedDate",
+                    "scanStartedDate",
+                    "scanCompletedDate",
+                    "status",
+                    "bugSubmitted",
+                    "bugLink",
+                    "auditPendingSuppression",
+                    "source",
+                    "sink",
+                    "timeToFixDays",
+                    "fortifyAviator",
+                    "lastModifiedDate",
+                    "aviatorRemediationGuidanceAvailable"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fields"
+          },
+          "filters": {
+            "additionalProperties": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "maxProperties": 64,
+            "propertyNames": {
+              "enum": [
+                "id",
+                "releaseId",
+                "fisma",
+                "nistsp800_53rev5",
+                "severityString",
+                "severity",
+                "category",
+                "kingdom",
+                "owasp2017",
+                "owasp2021",
+                "owasp2023",
+                "owaspAsvs4_0",
+                "owaspAsvs5_0",
+                "cwe",
+                "cwetop25_2023",
+                "cwetop25_2024",
+                "package",
+                "primaryLocation",
+                "vulnId",
+                "analysisType",
+                "lineNumber",
+                "hasComments",
+                "assignedUser",
+                "scantype",
+                "subtype",
+                "primaryLocationFull",
+                "hasAttachments",
+                "pci2",
+                "wasc24_2",
+                "isSuppressed",
+                "scanId",
+                "pci3",
+                "pci4",
+                "pci401",
+                "pcissf1",
+                "auditorStatus",
+                "developerStatus",
+                "introducedDate",
+                "scanStartedDate",
+                "scanCompletedDate",
+                "status",
+                "bugSubmitted",
+                "bugLink",
+                "fortifyAviator",
+                "lastModifiedDate",
+                "aviatorRemediationGuidanceAvailable"
+              ]
+            },
+            "title": "Filters",
+            "type": "object"
+          },
+          "include_fixed": {
+            "default": false,
+            "title": "Include Fixed",
+            "type": "boolean"
+          },
+          "include_suppressed": {
+            "default": false,
+            "title": "Include Suppressed",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "modified_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Modified Since"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "release_id": {
+            "pattern": "^[0-9]+$",
+            "title": "Release Id",
+            "type": "string"
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "id",
+                  "releaseId",
+                  "fisma",
+                  "nistsp800_53rev5",
+                  "severityString",
+                  "severity",
+                  "category",
+                  "kingdom",
+                  "owasp2017",
+                  "owasp2021",
+                  "owasp2023",
+                  "owaspAsvs4_0",
+                  "owaspAsvs5_0",
+                  "cwe",
+                  "cwetop25_2023",
+                  "cwetop25_2024",
+                  "package",
+                  "primaryLocation",
+                  "vulnId",
+                  "analysisType",
+                  "lineNumber",
+                  "hasComments",
+                  "assignedUser",
+                  "scantype",
+                  "subtype",
+                  "primaryLocationFull",
+                  "hasAttachments",
+                  "pci1_2",
+                  "pci2",
+                  "wasc24_2",
+                  "isSuppressed",
+                  "suppressedBy",
+                  "scanId",
+                  "pci3",
+                  "pci4",
+                  "pci401",
+                  "pcissf1",
+                  "stig6",
+                  "instanceId",
+                  "auditPendingAuditorStatus",
+                  "auditorStatus",
+                  "checkId",
+                  "closedDate",
+                  "closedStatus",
+                  "developerStatus",
+                  "falsePositiveChallenge",
+                  "introducedDate",
+                  "scanStartedDate",
+                  "scanCompletedDate",
+                  "status",
+                  "bugSubmitted",
+                  "bugLink",
+                  "auditPendingSuppression",
+                  "source",
+                  "sink",
+                  "timeToFixDays",
+                  "fortifyAviator",
+                  "lastModifiedDate",
+                  "aviatorRemediationGuidanceAvailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sort"
+          }
+        },
+        "required": [
+          "release_id"
+        ],
+        "title": "ListIssuesArgs",
+        "type": "object"
+      },
+      "name": "list_issues",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
           "records": {
             "items": {
               "additionalProperties": true,
@@ -1387,6 +1976,41 @@
       "output_schema": {
         "additionalProperties": false,
         "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
           "records": {
             "items": {
               "additionalProperties": true,
@@ -1429,6 +2053,13 @@
             "default": null,
             "title": "Application Id"
           },
+          "limit": {
+            "default": 50,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
           "modified_since": {
             "anyOf": [
               {
@@ -1441,6 +2072,13 @@
             ],
             "default": null,
             "title": "Modified Since"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
           }
         },
         "title": "ListReleasesArgs",
@@ -1450,6 +2088,113 @@
       "output_schema": {
         "additionalProperties": false,
         "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "total_count": {
+            "minimum": 0,
+            "title": "Total Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "total_count"
+        ],
+        "title": "VendorListOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Operation with no input.",
+        "properties": {},
+        "title": "EmptyArgs",
+        "type": "object"
+      },
+      "name": "list_report_templates",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
           "records": {
             "items": {
               "additionalProperties": true,
@@ -1479,6 +2224,185 @@
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "limit": {
+            "default": 50,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "title": "ListReportsArgs",
+        "type": "object"
+      },
+      "name": "list_reports",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "total_count": {
+            "minimum": 0,
+            "title": "Total Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "total_count"
+        ],
+        "title": "VendorListOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "lookup_type": {
+            "enum": [
+              "TechnologyTypes",
+              "LanguageLevels",
+              "ScanTypes",
+              "EntitlementFrequencyTypes",
+              "AuditPreferenceTypes"
+            ],
+            "title": "Lookup Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lookup_type"
+        ],
+        "title": "ListScanSetupOptionsArgs",
+        "type": "object"
+      },
+      "name": "list_scan_setup_options",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "total_count": {
+            "minimum": 0,
+            "title": "Total Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "total_count"
+        ],
+        "title": "VendorListOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 50,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
           "modified_since": {
             "anyOf": [
               {
@@ -1491,6 +2415,13 @@
             ],
             "default": null,
             "title": "Modified Since"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
           },
           "release_id": {
             "anyOf": [
@@ -1513,6 +2444,113 @@
       "output_schema": {
         "additionalProperties": false,
         "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "total_count": {
+            "minimum": 0,
+            "title": "Total Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "total_count"
+        ],
+        "title": "VendorListOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Operation with no input.",
+        "properties": {},
+        "title": "EmptyArgs",
+        "type": "object"
+      },
+      "name": "list_tenant_entitlements",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
           "records": {
             "items": {
               "additionalProperties": true,
@@ -1560,6 +2598,361 @@
           "record"
         ],
         "title": "VendorObjectOutput",
+        "type": "object"
+      }
+    },
+    {
+      "capability": "FindingSource",
+      "classification": "read",
+      "egress_class": "vendor_tenant",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "default": "ASC",
+            "enum": [
+              "ASC",
+              "DESC"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "id",
+                    "releaseId",
+                    "fisma",
+                    "nistsp800_53rev5",
+                    "severityString",
+                    "severity",
+                    "category",
+                    "kingdom",
+                    "owasp2017",
+                    "owasp2021",
+                    "owasp2023",
+                    "owaspAsvs4_0",
+                    "owaspAsvs5_0",
+                    "cwe",
+                    "cwetop25_2023",
+                    "cwetop25_2024",
+                    "package",
+                    "primaryLocation",
+                    "vulnId",
+                    "analysisType",
+                    "lineNumber",
+                    "hasComments",
+                    "assignedUser",
+                    "scantype",
+                    "subtype",
+                    "primaryLocationFull",
+                    "hasAttachments",
+                    "pci1_2",
+                    "pci2",
+                    "wasc24_2",
+                    "isSuppressed",
+                    "suppressedBy",
+                    "scanId",
+                    "pci3",
+                    "pci4",
+                    "pci401",
+                    "pcissf1",
+                    "stig6",
+                    "instanceId",
+                    "auditPendingAuditorStatus",
+                    "auditorStatus",
+                    "checkId",
+                    "closedDate",
+                    "closedStatus",
+                    "developerStatus",
+                    "falsePositiveChallenge",
+                    "introducedDate",
+                    "scanStartedDate",
+                    "scanCompletedDate",
+                    "status",
+                    "bugSubmitted",
+                    "bugLink",
+                    "auditPendingSuppression",
+                    "source",
+                    "sink",
+                    "timeToFixDays",
+                    "fortifyAviator",
+                    "lastModifiedDate",
+                    "aviatorRemediationGuidanceAvailable"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fields"
+          },
+          "filters": {
+            "additionalProperties": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "maxProperties": 64,
+            "propertyNames": {
+              "enum": [
+                "id",
+                "releaseId",
+                "fisma",
+                "nistsp800_53rev5",
+                "severityString",
+                "severity",
+                "category",
+                "kingdom",
+                "owasp2017",
+                "owasp2021",
+                "owasp2023",
+                "owaspAsvs4_0",
+                "owaspAsvs5_0",
+                "cwe",
+                "cwetop25_2023",
+                "cwetop25_2024",
+                "package",
+                "primaryLocation",
+                "vulnId",
+                "analysisType",
+                "lineNumber",
+                "hasComments",
+                "assignedUser",
+                "scantype",
+                "subtype",
+                "primaryLocationFull",
+                "hasAttachments",
+                "pci2",
+                "wasc24_2",
+                "isSuppressed",
+                "scanId",
+                "pci3",
+                "pci4",
+                "pci401",
+                "pcissf1",
+                "auditorStatus",
+                "developerStatus",
+                "introducedDate",
+                "scanStartedDate",
+                "scanCompletedDate",
+                "status",
+                "bugSubmitted",
+                "bugLink",
+                "fortifyAviator",
+                "lastModifiedDate",
+                "aviatorRemediationGuidanceAvailable"
+              ]
+            },
+            "title": "Filters",
+            "type": "object"
+          },
+          "include_fixed": {
+            "default": false,
+            "title": "Include Fixed",
+            "type": "boolean"
+          },
+          "include_suppressed": {
+            "default": false,
+            "title": "Include Suppressed",
+            "type": "boolean"
+          },
+          "keyword": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Keyword",
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "modified_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Modified Since"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "release_id": {
+            "pattern": "^[0-9]+$",
+            "title": "Release Id",
+            "type": "string"
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "id",
+                  "releaseId",
+                  "fisma",
+                  "nistsp800_53rev5",
+                  "severityString",
+                  "severity",
+                  "category",
+                  "kingdom",
+                  "owasp2017",
+                  "owasp2021",
+                  "owasp2023",
+                  "owaspAsvs4_0",
+                  "owaspAsvs5_0",
+                  "cwe",
+                  "cwetop25_2023",
+                  "cwetop25_2024",
+                  "package",
+                  "primaryLocation",
+                  "vulnId",
+                  "analysisType",
+                  "lineNumber",
+                  "hasComments",
+                  "assignedUser",
+                  "scantype",
+                  "subtype",
+                  "primaryLocationFull",
+                  "hasAttachments",
+                  "pci1_2",
+                  "pci2",
+                  "wasc24_2",
+                  "isSuppressed",
+                  "suppressedBy",
+                  "scanId",
+                  "pci3",
+                  "pci4",
+                  "pci401",
+                  "pcissf1",
+                  "stig6",
+                  "instanceId",
+                  "auditPendingAuditorStatus",
+                  "auditorStatus",
+                  "checkId",
+                  "closedDate",
+                  "closedStatus",
+                  "developerStatus",
+                  "falsePositiveChallenge",
+                  "introducedDate",
+                  "scanStartedDate",
+                  "scanCompletedDate",
+                  "status",
+                  "bugSubmitted",
+                  "bugLink",
+                  "auditPendingSuppression",
+                  "source",
+                  "sink",
+                  "timeToFixDays",
+                  "fortifyAviator",
+                  "lastModifiedDate",
+                  "aviatorRemediationGuidanceAvailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sort"
+          }
+        },
+        "required": [
+          "release_id",
+          "keyword"
+        ],
+        "title": "SearchIssuesArgs",
+        "type": "object"
+      },
+      "name": "search_issues",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Offset"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "total_count": {
+            "minimum": 0,
+            "title": "Total Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "total_count"
+        ],
+        "title": "VendorListOutput",
         "type": "object"
       }
     }

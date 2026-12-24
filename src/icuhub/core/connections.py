@@ -303,15 +303,18 @@ async def update_connection(
     secrets: dict[str, str] | None = None,
     allowed_operations: list[str] | None = None,
     status: str | None = None,
+    write_enabled: bool | None = None,
 ) -> Connection:
     require_scope(caller, "connections:manage")
     connection = await get_connection(session, caller, connection_id, for_update=True)
     cls = registry[connection.kind]
-    if config is not None or secrets:
+    if config is not None or secrets or write_enabled is not None:
         supplied_secrets = secrets or {}
         _reject_secret_injection(cls, config or {}, supplied_secrets)
         merged = dict(connection.config_json)
         merged.update(config or {})
+        if write_enabled is not None:
+            merged["write_enabled"] = write_enabled
         merged = await _store_secrets(session, broker, connection, cls, merged, supplied_secrets)
         cls.config_model.model_validate(merged)
         connection.config_json = merged
@@ -332,7 +335,18 @@ async def update_connection(
         connection_id=connection.id,
         operation=_audit_operation("update"),
         status="succeeded",
-        detail_json={"fields": sorted(k for k, v in (("config", config), ("display_name", display_name), ("status", status)) if v is not None)},
+        detail_json={
+            "fields": sorted(
+                k
+                for k, v in (
+                    ("config", config),
+                    ("display_name", display_name),
+                    ("status", status),
+                    ("write_enabled", write_enabled),
+                )
+                if v is not None
+            )
+        },
     )
     return connection
 

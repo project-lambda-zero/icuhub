@@ -175,16 +175,27 @@ def test_fpr_downloads_distinguish_content_from_repository_updating() -> None:
 
 
 def test_report_and_data_export_downloads_poll_before_reading_bytes() -> None:
+    export_jobs = [
+        {"dataExportId": 3, "dataExportType": "IssuesExport", "dataExportStatusType": "Completed"},
+        {"dataExportId": 4, "dataExportType": "ScansExport", "dataExportStatusType": "Queued"},
+    ]
+
+    def exports(request: Any) -> dict[str, Any]:
+        filters = request.url.params.get("filters", "")
+        if filters == "dataExportType:ScansExport":
+            items = [export_jobs[1]]
+        elif filters.startswith("dataExportId:"):
+            wanted = int(filters.removeprefix("dataExportId:"))
+            items = [job for job in export_jobs if job["dataExportId"] == wanted]
+        else:
+            items = export_jobs
+        return _page(items)
+
     connector = _connector(
         {
             ("GET", "/api/v3/reports/8"): {"status": 200, "json": {"reportId": 8, "isReceived": True}},
             ("GET", "/api/v3/reports/8/download"): {"status": 200, "content": b"report"},
-            ("GET", "/api/v3/reports/dataexports"): _page(
-                [
-                    {"dataExportId": 3, "dataExportType": "IssuesExport", "dataExportStatusType": "Completed"},
-                    {"dataExportId": 4, "dataExportType": "ScansExport", "dataExportStatusType": "Queued"},
-                ]
-            ),
+            ("GET", "/api/v3/reports/dataexports"): exports,
             ("GET", "/api/v3/reports/dataexports/3/download"): {"status": 200, "content": b"issues"},
         }
     )
@@ -202,3 +213,10 @@ def test_report_and_data_export_downloads_poll_before_reading_bytes() -> None:
     assert base64.b64decode(completed.content_base64 or "") == b"issues"
     assert queued.ready is False
     assert queued.status == "Queued"
+    export_requests = [
+        request for request in connector._test_transport.requests if request.url.path == "/api/v3/reports/dataexports"
+    ]
+    assert export_requests[0].url.params["filters"] == "dataExportType:ScansExport"
+    assert export_requests[1].url.params["filters"] == "dataExportId:3"
+    assert export_requests[1].url.params["limit"] == "2"
+    assert export_requests[2].url.params["filters"] == "dataExportId:4"

@@ -29,11 +29,16 @@ from icuhub.connectors._fortify.mappers import map_report_issue as map_report_re
 from icuhub.connectors.fortify_ssc.models import (
     AddIssueCommentArgs,
     ArtifactArgs,
+    ArtifactListArgs,
+    ArtifactListOutput,
     ArtifactOutput,
     ArtifactStatus,
     AssignIssueArgs,
     AuditIssueArgs,
     CreateWebhookArgs,
+    CustomTagListArgs,
+    CustomTagListOutput,
+    CustomTagRecord,
     FortifySscConfig,
     GetIssueArgs,
     IssueAuditArgs,
@@ -57,13 +62,16 @@ from icuhub.connectors.fortify_ssc.models import (
     PurgeProjectVersionArgs,
     SetIssueSuppressionArgs,
     TargetProbeOutput,
+    UpdateWebhookArgs,
     UploadFprArgs,
+    WebhookArgs,
     WebhookDefinitionRecord,
     WebhookDeliveryRecord,
     WebhookHistoryArgs,
     WebhookHistoryOutput,
     WebhookListArgs,
     WebhookListOutput,
+    WebhookOutput,
 )
 from icuhub.connectors.fortify_ssc.webhooks import SscHmacVerifier, parse_delivery_payload
 from icuhub.kit.auth import AuthStrategy, HeaderToken
@@ -110,6 +118,7 @@ __all__ = [
     "PurgeProjectVersionArgs",
     "SetIssueSuppressionArgs",
     "UploadFprArgs",
+    "UpdateWebhookArgs",
 ]
 
 _WEBHOOK_EVENTS = (
@@ -402,6 +411,33 @@ def _project_version_record(raw: dict[str, Any]) -> ProjectVersionRecord:
         version_name=_str_required(raw, "name"),
         folder_guid=_str_or_none(raw, "folderGuid"),
     )
+
+
+def _list_query_params(args: ProjectVersionListArgs | IssueListArgs) -> dict[str, Any]:
+    params: dict[str, Any] = {"fields": args.fields}
+    if args.q is not None:
+        params["q"] = args.q
+    if args.orderby is not None:
+        params["orderby"] = args.orderby
+    if isinstance(args, IssueListArgs) and args.filter is not None:
+        params["filter"] = args.filter
+    return params
+
+
+def _webhook_payload(args: CreateWebhookArgs) -> dict[str, Any]:
+    return {
+        "url": args.url,
+        "contentType": args.content_type,
+        "objectVersion": args.object_version,
+        "description": args.description,
+        "active": args.active,
+        "allowInsecureTLS": args.allow_insecure_tls,
+        "monitorApps": args.monitor_apps,
+        "monitorEvents": args.monitor_events,
+        "monitoredAppVersionIds": args.monitored_app_version_ids,
+        "monitoredAppVersionEvents": args.monitored_app_version_events,
+        "monitoredGlobalEvents": args.monitored_global_events,
+    }
 
 
 class FortifySsc(Connector):
@@ -742,7 +778,10 @@ class FortifySsc(Connector):
             _as_path("/projectVersions"),
             limit=args.limit,
             max_pages=args.max_pages,
-            params={"includeInactive": str(args.include_inactive).lower(), "fields": "all"},
+            params={
+                "includeInactive": str(args.include_inactive).lower(),
+                **_list_query_params(args),
+            },
         )
         return ProjectVersionListOutput(records=[_project_version_record(raw) for raw in records])
 
@@ -759,10 +798,10 @@ class FortifySsc(Connector):
             limit=args.limit,
             max_pages=args.max_pages,
             params={
-                "fields": "all",
                 "showhidden": "true",
                 "showremoved": "true",
                 "showsuppressed": "true",
+                **_list_query_params(args),
             },
         )
         return IssueListOutput(issues=[IssueRecord.model_validate(raw) for raw in records])
@@ -822,6 +861,41 @@ class FortifySsc(Connector):
         return IssueCommentOutput(comments=comments)
 
     @operation(
+        "list_artifacts",
+        input_model=ArtifactListArgs,
+        output_model=ArtifactListOutput,
+        classification="read",
+        capability="FindingSource",
+    )
+    async def list_artifacts(self, args: ArtifactListArgs) -> ArtifactListOutput:
+        records = await self._bounded_list(
+            _as_path(f"/projectVersions/{args.project_version_id}/artifacts"),
+            limit=args.limit,
+            max_pages=args.max_pages,
+            params={"fields": "all", "orderby": "id"},
+        )
+        artifacts = [ArtifactStatus.model_validate(raw) for raw in records]
+        if any(record.project_version_id != args.project_version_id for record in artifacts):
+            raise VendorContractError("artifact list contains another project version")
+        return ArtifactListOutput(artifacts=artifacts)
+
+    @operation(
+        "list_custom_tags",
+        input_model=CustomTagListArgs,
+        output_model=CustomTagListOutput,
+        classification="read",
+        capability="FindingSource",
+    )
+    async def list_custom_tags(self, args: CustomTagListArgs) -> CustomTagListOutput:
+        records = await self._bounded_list(
+            _as_path("/customTags"),
+            limit=args.limit,
+            max_pages=args.max_pages,
+            params={"fields": "all", "orderby": "name"},
+        )
+        return CustomTagListOutput(custom_tags=[CustomTagRecord.model_validate(raw) for raw in records])
+
+    @operation(
         "get_artifact",
         input_model=ArtifactArgs,
         output_model=ArtifactOutput,
@@ -831,6 +905,20 @@ class FortifySsc(Connector):
     async def get_artifact(self, args: ArtifactArgs) -> ArtifactOutput:
         result = await self.http.request("GET", _as_path(f"/artifacts/{args.artifact_id}"))
         return ArtifactOutput(artifact=ArtifactStatus.model_validate(_data_object(result.json())))
+
+    @operation(
+        "get_webhook",
+        input_model=WebhookArgs,
+        output_model=WebhookOutput,
+        classification="read",
+        capability="FindingSource",
+    )
+    async def get_webhook(self, args: WebhookArgs) -> WebhookOutput:
+        result = await self.http.request("GET", _as_path(f"/webhooks/{args.webhook_id}"))
+        webhook = WebhookDefinitionRecord.model_validate(_data_object(result.json()))
+        if webhook.webhook_id != args.webhook_id:
+            raise VendorContractError("webhook response has a different identity")
+        return WebhookOutput(webhook=webhook)
 
     @operation(
         "list_webhooks",
@@ -1364,18 +1452,7 @@ class FortifySsc(Connector):
     )
     async def plan_create_webhook(self, args: CreateWebhookArgs) -> ActionPlan:
         self._require_write()
-        payload = {
-            "url": args.url,
-            "contentType": args.content_type,
-            "objectVersion": args.object_version,
-            "active": args.active,
-            "allowInsecureTLS": args.allow_insecure_tls,
-            "monitorApps": args.monitor_apps,
-            "monitorEvents": args.monitor_events,
-            "monitoredAppVersionIds": args.monitored_app_version_ids,
-            "monitoredAppVersionEvents": args.monitored_app_version_events,
-            "monitoredGlobalEvents": args.monitored_global_events,
-        }
+        payload = _webhook_payload(args)
         return ActionPlan(
             action="create_webhook",
             target_ref=f"fortify_ssc:webhook:{_digest(args.url)}",
@@ -1451,6 +1528,93 @@ class FortifySsc(Connector):
             status="outcome_unknown",
             vendor_ref=plan.target_ref,
             error=f"webhook read-back produced {len(matches)} matching definitions",
+        )
+
+    @action(
+        "update_webhook",
+        classification="write",
+        capability="FindingSource",
+        input_model=UpdateWebhookArgs,
+        idempotency="natural_key",
+    )
+    async def plan_update_webhook(self, args: UpdateWebhookArgs) -> ActionPlan:
+        self._require_write()
+        current = (await self.get_webhook(WebhookArgs(webhook_id=args.webhook_id))).webhook
+        if current.object_version != args.object_version:
+            raise StalePlan(
+                f"webhook {args.webhook_id} moved to objectVersion {current.object_version} before planning"
+            )
+        desired = _webhook_payload(args)
+        actual = current.model_dump(by_alias=True, mode="json")
+        mutable_keys = [key for key in desired if key != "objectVersion"]
+        changed = any(actual.get(key) != desired[key] for key in mutable_keys)
+        return ActionPlan(
+            action="update_webhook",
+            target_ref=f"fortify_ssc:webhook:{args.webhook_id}",
+            diff={
+                "before": {key: actual.get(key) for key in mutable_keys},
+                "after": {key: desired[key] for key in mutable_keys},
+            },
+            preconditions={"object_version": args.object_version},
+            idempotency_key=f"webhook-update:{args.webhook_id}:{args.object_version}:{_digest(repr(desired))}",
+            changed=changed,
+            request={
+                "method": "PUT",
+                "path": _as_path(f"/webhooks/{args.webhook_id}"),
+                "json": desired,
+            },
+        )
+
+    @plan_update_webhook.apply
+    async def apply_update_webhook(self, plan: ActionPlan) -> ActionOutcome:
+        if not plan.changed:
+            return ActionOutcome(status="no_op", vendor_ref=plan.target_ref, result={"reconciled": True})
+        webhook_id = int(plan.target_ref.rsplit(":", 1)[1])
+        try:
+            current = (await self.get_webhook(WebhookArgs(webhook_id=webhook_id))).webhook
+        except NotFound:
+            return ActionOutcome(status="failed", vendor_ref=plan.target_ref, error="webhook not found before update")
+        if current.object_version != plan.preconditions["object_version"]:
+            raise StalePlan(
+                f"webhook {webhook_id} moved to objectVersion {current.object_version} after planning"
+            )
+        try:
+            await self.http.request(
+                "PUT",
+                plan.request["path"],
+                json=plan.request["json"],
+                idempotency="non_idempotent",
+                expected=(200, 204),
+            )
+        except OutcomeUnknown as exc:
+            return ActionOutcome(status="outcome_unknown", vendor_ref=plan.target_ref, error=str(exc))
+        prior = ActionOutcome(status="accepted_async", vendor_ref=plan.target_ref)
+        try:
+            return await self.reconcile_update_webhook(plan, prior)
+        except (OutcomeUnknown, TransientVendorError, RateLimited) as exc:
+            return ActionOutcome(status="outcome_unknown", vendor_ref=plan.target_ref, error=str(exc))
+
+    @plan_update_webhook.reconcile
+    async def reconcile_update_webhook(
+        self, plan: ActionPlan, outcome: ActionOutcome
+    ) -> ActionOutcome:
+        webhook_id = int(plan.target_ref.rsplit(":", 1)[1])
+        try:
+            current = (await self.get_webhook(WebhookArgs(webhook_id=webhook_id))).webhook
+        except NotFound:
+            return ActionOutcome(status="failed", vendor_ref=plan.target_ref, error="webhook absent after update")
+        desired = plan.request["json"]
+        actual = current.model_dump(by_alias=True, mode="json")
+        if all(actual.get(key) == value for key, value in desired.items() if key != "objectVersion"):
+            return ActionOutcome(
+                status="succeeded",
+                vendor_ref=plan.target_ref,
+                result={"reconciled": True, "webhook_id": webhook_id},
+            )
+        return ActionOutcome(
+            status="failed",
+            vendor_ref=plan.target_ref,
+            error="webhook read-back does not match desired state",
         )
 
     @action(

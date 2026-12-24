@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from icuhub.kit.connector import Connector, action, importer, mapper, operation, stream, webhook
 from icuhub.kit.cursors import TimeIdCursor
-from icuhub.kit.types import RawBatch
+from icuhub.kit.types import ActionSubmission, RawBatch
 
 
 class GetArgs(BaseModel):
@@ -97,6 +97,7 @@ def test_each_declaration_kind_is_collected_with_its_metadata() -> None:
     assert set(actions) == {"transition"}
     assert actions["transition"].apply is not None
     assert actions["transition"].idempotency == "key"
+    assert actions["transition"].output_model is ActionSubmission
 
     # Webhooks are keyed by the decorated attribute name, not by an event name.
     assert set(_Full.webhooks()) == {"parse_delivery"}

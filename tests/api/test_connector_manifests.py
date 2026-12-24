@@ -8,6 +8,7 @@ from typing import Any
 from icuhub.api.app import create_app
 from icuhub.connectors import CONNECTORS
 from icuhub.core.connections import secret_fields
+from icuhub.kit.manifest import build_manifest
 
 
 def test_catalog_is_anonymously_readable(asgi: Any) -> None:
@@ -39,8 +40,38 @@ def test_manifests_describe_personal_enrollment_for_every_connector(asgi: Any) -
         assert manifest["enrollment"]["secret_fields"] == sorted(secret_fields(cls))
         assert manifest["enrollment"]["auth_modes"] == list(cls.auth_modes)
         properties = manifest["config_schema"]["properties"]
+        assert manifest["config_schema"] == build_manifest(cls)["config_schema"]
         for field_name in secret_fields(cls):
             assert properties[field_name]["writeOnly"] is True
+
+
+def test_public_fod_manifest_preserves_client_credential_requirements(asgi: Any) -> None:
+    status, _, body = asgi(create_app())("GET", "/v1/connectors/fortify_fod/manifest")
+
+    assert status == 200, body
+    manifest = json.loads(body)
+    schema = manifest["config_schema"]
+    properties = schema["properties"]
+    assert properties["client_id"]["minLength"] == 1
+    assert properties["client_secret"] == {
+        "$ref": "#/$defs/SecretRef",
+        "writeOnly": True,
+    }
+    assert {"base_url", "client_id", "client_secret"} <= set(schema["required"])
+    secret_ref = schema["$defs"]["SecretRef"]
+    assert secret_ref["required"] == ["ref"]
+    assert secret_ref["properties"]["ref"]["writeOnly"] is True
+    assert "default" not in properties["client_secret"]
+
+
+def test_public_catalog_requires_no_credentials(asgi: Any) -> None:
+    status, headers, body = asgi(create_app())("GET", "/v1/connectors")
+
+    assert status == 200, body
+    assert headers["content-type"] == "application/json"
+    catalog = json.loads(body)
+    assert {row["kind"] for row in catalog} == set(CONNECTORS)
+    assert all("config_schema" not in row and "credentials" not in row for row in catalog)
 
 
 def test_unknown_connector_manifest_is_not_found(asgi: Any) -> None:

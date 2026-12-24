@@ -22,7 +22,7 @@ from icuhub.api.rest.deps import (
     connector_registry,
     parse_uuid,
 )
-from icuhub.core.actions import decide
+from icuhub.core.actions import decide, get_action_status
 from icuhub.core.audit import verify_chain
 from icuhub.core.auth_types import Caller
 from icuhub.core.connections import (
@@ -36,7 +36,7 @@ from icuhub.core.services import Services
 from icuhub.core.sync import submit_import, trigger_sync
 from icuhub.core.webhooks import create_endpoint, rotate_endpoint
 from icuhub.kit.manifest import build_manifest
-from icuhub.storage.models import ActionRequest, Connection, PolicyRule, TicketRoute
+from icuhub.storage.models import Connection, PolicyRule, TicketRoute
 
 __all__ = ["router"]
 
@@ -67,12 +67,13 @@ async def connector_manifest(kind: str) -> dict[str, Any]:
         raise ProblemError(404, "not-found", "Not found", "unknown connector kind")
     manifest = build_manifest(cls)
     manifest["display_name"] = cls.display_name
+    secret_names = set(secret_fields(cls))
     enrollment = manifest.setdefault("enrollment", {})
     enrollment.update({
         "ownership": "personal",
         "config_submission": "nonsecret fields only",
         "secret_submission": "secrets object keyed by writeOnly config field",
-        "secret_fields": sorted(secret_fields(cls)),
+        "secret_fields": sorted(secret_names),
         "auth_modes": list(cls.auth_modes),
     })
     return manifest
@@ -123,29 +124,8 @@ async def action_state(
     caller: Caller = Depends(require_scopes("actions:execute")),
     session: AsyncSession = TenantSession,
 ) -> dict[str, Any]:
-    row = (
-        await session.execute(
-            select(ActionRequest)
-            .join(Connection, ActionRequest.connection_id == Connection.id)
-            .where(ActionRequest.id == parse_uuid(action_id), *owner_predicates(caller))
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        raise ProblemError(404, "not-found", "Not found", "action not found")
-    return {
-        "id": str(row.id),
-        "connection_id": str(row.connection_id),
-        "action": row.action,
-        "state": row.state,
-        "classification": row.classification,
-        "decision": row.decision,
-        "args_digest": row.args_digest,
-        "result": row.result_json,
-        "error_class": row.error_class,
-        "correlation_id": row.correlation_id,
-        "created_at": row.created_at.isoformat(),
-        "updated_at": row.updated_at.isoformat(),
-    }
+    status = await get_action_status(session, caller, parse_uuid(action_id))
+    return status.model_dump(mode="json")
 
 
 class SyncBody(BaseModel):

@@ -5,18 +5,24 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from icuhub.kit.types import ConnectorConfig, SecretRef
 
 __all__ = [
     "AddIssueCommentArgs",
     "ArtifactArgs",
+    "ArtifactListArgs",
+    "ArtifactListOutput",
     "ArtifactOutput",
     "ArtifactStatus",
     "AssignIssueArgs",
     "AuditIssueArgs",
     "CreateWebhookArgs",
+    "CustomTagListArgs",
+    "CustomTagListOutput",
+    "CustomTagRecord",
+    "CustomTagValueRecord",
     "FortifySscConfig",
     "GetIssueArgs",
     "IssueAuditArgs",
@@ -43,13 +49,16 @@ __all__ = [
     "StrictModel",
     "TargetProbeOutput",
     "UploadFprArgs",
+    "UpdateWebhookArgs",
     "VendorModel",
+    "WebhookArgs",
     "WebhookDefinitionRecord",
     "WebhookDeliveryRecord",
     "WebhookHistoryArgs",
     "WebhookHistoryOutput",
     "WebhookListArgs",
     "WebhookListOutput",
+    "WebhookOutput",
 ]
 
 
@@ -82,12 +91,47 @@ class PageArgs(StrictModel):
     max_pages: int = Field(default=100, ge=1, le=10_000)
 
 
-class ProjectVersionListArgs(PageArgs):
+_FIELD_NAME = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*"
+
+
+def _query_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise ValueError("query text must not be blank")
+    if any(ord(character) < 32 or ord(character) == 127 for character in value):
+        raise ValueError("query text must not contain control characters")
+    return value
+
+
+class ListQueryArgs(PageArgs):
+    q: str | None = Field(default=None, min_length=1, max_length=512)
+    fields: str = Field(
+        default="all",
+        max_length=2048,
+        pattern=rf"^(?:all|{_FIELD_NAME}(?:,{_FIELD_NAME})*)$",
+    )
+    orderby: str | None = Field(default=None, max_length=255, pattern=rf"^[+-]?{_FIELD_NAME}$")
+
+    @field_validator("q")
+    @classmethod
+    def _validate_q(cls, value: str | None) -> str | None:
+        return _query_text(value)
+
+
+class ProjectVersionListArgs(ListQueryArgs):
     include_inactive: bool = True
 
 
-class IssueListArgs(PageArgs):
+class IssueListArgs(ListQueryArgs):
     project_version_id: int = Field(ge=1)
+    filter: str | None = Field(default=None, min_length=1, max_length=2048)
+
+    @field_validator("filter")
+    @classmethod
+    def _validate_filter(cls, value: str | None) -> str | None:
+        return _query_text(value)
 
 
 class GetIssueArgs(StrictModel):
@@ -111,6 +155,18 @@ class IssueCommentArgs(GetIssueArgs):
 
 class ArtifactArgs(StrictModel):
     artifact_id: int = Field(ge=1)
+
+
+class ArtifactListArgs(PageArgs):
+    project_version_id: int = Field(ge=1)
+
+
+class CustomTagListArgs(PageArgs):
+    pass
+
+
+class WebhookArgs(StrictModel):
+    webhook_id: int = Field(ge=1)
 
 
 class WebhookListArgs(PageArgs):
@@ -192,6 +248,20 @@ class ArtifactStatus(VendorModel):
     allow_purge: bool | None = Field(default=None, alias="allowPurge")
 
 
+class CustomTagValueRecord(VendorModel):
+    value_guid: str = Field(alias="customTagValueGuid", min_length=1)
+    value: str = Field(min_length=1)
+    default_value: bool = Field(default=False, alias="defaultValue")
+
+
+class CustomTagRecord(VendorModel):
+    guid: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    tag_type: str = Field(alias="tagType", min_length=1)
+    object_version: int | None = Field(default=None, alias="objectVersion", ge=0)
+    value_list: list[CustomTagValueRecord] = Field(default_factory=list, alias="valueList", max_length=1000)
+
+
 class WebhookDefinitionRecord(VendorModel):
     webhook_id: int = Field(alias="id", ge=1)
     object_version: int = Field(alias="objectVersion", ge=0)
@@ -252,6 +322,18 @@ class ArtifactOutput(StrictModel):
     artifact: ArtifactStatus
 
 
+class ArtifactListOutput(StrictModel):
+    artifacts: list[ArtifactStatus]
+
+
+class CustomTagListOutput(StrictModel):
+    custom_tags: list[CustomTagRecord]
+
+
+class WebhookOutput(StrictModel):
+    webhook: WebhookDefinitionRecord
+
+
 class WebhookListOutput(StrictModel):
     webhooks: list[WebhookDefinitionRecord]
 
@@ -300,6 +382,7 @@ class CreateWebhookArgs(StrictModel):
     url: str = Field(min_length=1)
     object_version: int = Field(default=0, ge=0)
     content_type: Literal["JSON"] = "JSON"
+    description: str | None = Field(default=None, max_length=4000)
     active: bool = True
     allow_insecure_tls: bool = False
     monitor_apps: Literal["ALL", "CUSTOM"] = "ALL"
@@ -307,6 +390,10 @@ class CreateWebhookArgs(StrictModel):
     monitored_app_version_ids: list[int] = Field(default_factory=list)
     monitored_app_version_events: list[str] = Field(default_factory=list)
     monitored_global_events: list[str] = Field(default_factory=list)
+
+
+class UpdateWebhookArgs(CreateWebhookArgs):
+    webhook_id: int = Field(ge=1)
 
 
 class PurgeArtifactArgs(StrictModel):

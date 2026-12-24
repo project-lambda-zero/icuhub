@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +28,7 @@ from icuhub.core.connections import (
     connection_execution_caller,
     execution_caller,
     get_connection,
+    owner_predicates,
     require_personal_owner,
 )
 from icuhub.core.policy import PolicyInput, effective_outcome, evaluate
@@ -53,17 +55,130 @@ from icuhub_schemas.events import CloudEvent
 _LOG = logging.getLogger("icuhub.actions")
 
 __all__ = [
+    "ACTION_STATUS_LIMIT_MAX",
     "JOB_HANDLERS",
+    "ActionPlanStatus",
+    "ActionStatus",
     "decide",
     "expire_approvals",
+    "get_action_status",
+    "list_action_statuses",
     "run_apply_job",
     "run_expire_job",
     "run_reconcile_job",
     "submit_action",
 ]
 
+ACTION_STATUS_LIMIT_MAX = 100
 _MAX_ASYNC_POLLS = 60
 _MAX_RECONCILE_ATTEMPTS = 12
+
+
+class ActionPlanStatus(BaseModel):
+    """The nonsecret, approval-bound portion of a durable action plan."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_ref: str
+    diff: dict[str, Any]
+    preconditions: dict[str, Any]
+    plan_hash: str
+    changed: bool
+
+
+class ActionStatus(BaseModel):
+    """Durable action state safe for the owning user and selected consumer grants."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    connection_id: uuid.UUID
+    action: str
+    state: str
+    classification: str
+    decision: str | None
+    args_digest: str
+    result: dict[str, Any] | None
+    error_class: str | None
+    correlation_id: str | None
+    created_at: datetime
+    updated_at: datetime
+    plan: ActionPlanStatus | None
+
+
+def _action_status_select(caller: Caller) -> Any:
+    """Select actions through the same tenant, owner, quarantine, and grant predicates as REST."""
+    return (
+        select(ActionRequest, ActionPlanRow)
+        .join(Connection, ActionRequest.connection_id == Connection.id)
+        .outerjoin(ActionPlanRow, ActionPlanRow.action_request_id == ActionRequest.id)
+        .where(ActionRequest.tenant_id == caller.tenant_id, *owner_predicates(caller))
+    )
+
+
+def _action_status(row: ActionRequest, plan: ActionPlanRow | None) -> ActionStatus:
+    return ActionStatus(
+        id=row.id,
+        connection_id=row.connection_id,
+        action=row.action,
+        state=row.state,
+        classification=row.classification,
+        decision=row.decision,
+        args_digest=row.args_digest,
+        result=row.result_json,
+        error_class=row.error_class,
+        correlation_id=row.correlation_id,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        plan=ActionPlanStatus(
+            target_ref=plan.target_ref,
+            diff=plan.diff_json,
+            preconditions=plan.preconditions_json,
+            plan_hash=plan.plan_hash,
+            changed=plan.changed,
+        )
+        if plan is not None
+        else None,
+    )
+
+
+async def get_action_status(
+    session: AsyncSession,
+    caller: Caller,
+    action_id: uuid.UUID,
+    *,
+    connection_id: uuid.UUID | None = None,
+) -> ActionStatus:
+    """Read one owned action without exposing arguments, credentials, or the vendor request."""
+    require_scope(caller, "actions:execute")
+    query = _action_status_select(caller).where(ActionRequest.id == action_id)
+    if connection_id is not None:
+        query = query.where(ActionRequest.connection_id == connection_id)
+    result = (await session.execute(query)).first()
+    if result is None:
+        raise NotFound("action not found")
+    row, plan = result
+    return _action_status(row, plan)
+
+
+async def list_action_statuses(
+    session: AsyncSession,
+    caller: Caller,
+    connection_id: uuid.UUID,
+    *,
+    limit: int = 50,
+) -> list[ActionStatus]:
+    """List newest actions for one exact owned connection with a hard result bound."""
+    require_scope(caller, "actions:execute")
+    if not 1 <= limit <= ACTION_STATUS_LIMIT_MAX:
+        raise ValueError(f"limit must be between 1 and {ACTION_STATUS_LIMIT_MAX}")
+    result = await session.execute(
+        _action_status_select(caller)
+        .where(ActionRequest.connection_id == connection_id)
+        .order_by(ActionRequest.created_at.desc(), ActionRequest.id.desc())
+        .limit(limit)
+    )
+    return [_action_status(row, plan) for row, plan in result]
 
 
 def _digest(args: dict[str, Any]) -> str:

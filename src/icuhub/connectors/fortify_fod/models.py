@@ -16,28 +16,37 @@ __all__ = [
     "CancelScanInput",
     "CreateReportInput",
     "DataExportArgs",
+    "DataExportRecord",
     "DataExportType",
     "DeleteResourceInput",
     "DownloadFprArgs",
     "DownloadOutput",
-    "DataExportRecord",
     "EmptyArgs",
     "FortifyFodConfig",
     "ImportScanInput",
     "IssueArgs",
+    "IssueField",
+    "IssueFilterField",
     "IssueHistoryArgs",
     "IssueInstanceArgs",
     "ListApplicationsArgs",
+    "ListAssessmentTypesArgs",
     "ListDataExportsArgs",
+    "ListIssuesArgs",
     "ListReleasesArgs",
+    "ListReportsArgs",
     "ListScansArgs",
+    "ListScanSetupOptionsArgs",
     "MicroservicesArgs",
+    "PageArgs",
     "ReleaseArgs",
     "ReleaseScanArgs",
     "ReportArgs",
     "ScanArgs",
     "ScanProfile",
     "ScanRecord",
+    "SearchIssuesArgs",
+    "SortDirection",
     "StartScanInput",
     "StrictModel",
     "VendorListOutput",
@@ -48,6 +57,7 @@ _DIGITS = r"^[0-9]+$"
 _DIGITS_RE = re.compile(_DIGITS)
 _SHA256 = r"^[0-9a-f]{64}$"
 _MAX_BYTES = 1024 * 1024 * 1024
+_MAX_OFFSET = 2_147_483_647
 
 DataExportType = Literal[
     "IssuesExport",
@@ -57,6 +67,118 @@ DataExportType = Literal[
     "EntitlementConsumptionExport",
 ]
 ScanType = Literal["Static", "Dynamic", "Mobile", "Monitoring", "Network", "OpenSource", "SASTAviator"]
+SortDirection = Literal["ASC", "DESC"]
+IssueField = Literal[
+    "id",
+    "releaseId",
+    "fisma",
+    "nistsp800_53rev5",
+    "severityString",
+    "severity",
+    "category",
+    "kingdom",
+    "owasp2017",
+    "owasp2021",
+    "owasp2023",
+    "owaspAsvs4_0",
+    "owaspAsvs5_0",
+    "cwe",
+    "cwetop25_2023",
+    "cwetop25_2024",
+    "package",
+    "primaryLocation",
+    "vulnId",
+    "analysisType",
+    "lineNumber",
+    "hasComments",
+    "assignedUser",
+    "scantype",
+    "subtype",
+    "primaryLocationFull",
+    "hasAttachments",
+    "pci1_2",
+    "pci2",
+    "wasc24_2",
+    "isSuppressed",
+    "suppressedBy",
+    "scanId",
+    "pci3",
+    "pci4",
+    "pci401",
+    "pcissf1",
+    "stig6",
+    "instanceId",
+    "auditPendingAuditorStatus",
+    "auditorStatus",
+    "checkId",
+    "closedDate",
+    "closedStatus",
+    "developerStatus",
+    "falsePositiveChallenge",
+    "introducedDate",
+    "scanStartedDate",
+    "scanCompletedDate",
+    "status",
+    "bugSubmitted",
+    "bugLink",
+    "auditPendingSuppression",
+    "source",
+    "sink",
+    "timeToFixDays",
+    "fortifyAviator",
+    "lastModifiedDate",
+    "aviatorRemediationGuidanceAvailable",
+]
+# FoD explicitly rejects the other IssueField values for filtering. Keeping a
+# separate type prevents arbitrary vendor filter expressions from reaching the API.
+IssueFilterField = Literal[
+    "id",
+    "releaseId",
+    "fisma",
+    "nistsp800_53rev5",
+    "severityString",
+    "severity",
+    "category",
+    "kingdom",
+    "owasp2017",
+    "owasp2021",
+    "owasp2023",
+    "owaspAsvs4_0",
+    "owaspAsvs5_0",
+    "cwe",
+    "cwetop25_2023",
+    "cwetop25_2024",
+    "package",
+    "primaryLocation",
+    "vulnId",
+    "analysisType",
+    "lineNumber",
+    "hasComments",
+    "assignedUser",
+    "scantype",
+    "subtype",
+    "primaryLocationFull",
+    "hasAttachments",
+    "pci2",
+    "wasc24_2",
+    "isSuppressed",
+    "scanId",
+    "pci3",
+    "pci4",
+    "pci401",
+    "pcissf1",
+    "auditorStatus",
+    "developerStatus",
+    "introducedDate",
+    "scanStartedDate",
+    "scanCompletedDate",
+    "status",
+    "bugSubmitted",
+    "bugLink",
+    "fortifyAviator",
+    "lastModifiedDate",
+    "aviatorRemediationGuidanceAvailable",
+]
 
 
 class StrictModel(BaseModel):
@@ -83,6 +205,9 @@ class VendorObjectOutput(StrictModel):
 class VendorListOutput(StrictModel):
     records: list[dict]
     total_count: int = Field(ge=0)
+    offset: int = Field(default=0, ge=0, le=_MAX_OFFSET)
+    limit: int | None = Field(default=None, ge=1, le=50)
+    next_offset: int | None = Field(default=None, ge=0, le=_MAX_OFFSET)
 
 
 class DownloadOutput(StrictModel):
@@ -114,6 +239,13 @@ class EmptyArgs(StrictModel):
     """Operation with no input."""
 
 
+class PageArgs(StrictModel):
+    """One bounded FoD offset page; pass ``next_offset`` back as ``offset``."""
+
+    offset: int = Field(default=0, ge=0, le=_MAX_OFFSET)
+    limit: int = Field(default=50, ge=1, le=50)
+
+
 class ReleaseArgs(StrictModel):
     release_id: str = Field(pattern=_DIGITS)
 
@@ -126,13 +258,53 @@ class MicroservicesArgs(ApplicationArgs):
     pass
 
 
-class ListApplicationsArgs(StrictModel):
+class ListApplicationsArgs(PageArgs):
     modified_since: datetime | None = None
 
 
-class ListReleasesArgs(StrictModel):
+class ListReleasesArgs(PageArgs):
     application_id: str | None = Field(default=None, pattern=_DIGITS)
     modified_since: datetime | None = None
+
+
+class ListIssuesArgs(PageArgs):
+    release_id: str = Field(pattern=_DIGITS)
+    filters: dict[IssueFilterField, list[str | int | bool]] = Field(default_factory=dict, max_length=64)
+    modified_since: datetime | None = None
+    include_fixed: bool = False
+    include_suppressed: bool = False
+    fields: list[IssueField] | None = Field(default=None, min_length=1, max_length=64)
+    sort: IssueField | None = None
+    direction: SortDirection = "ASC"
+
+    @field_validator("filters")
+    @classmethod
+    def _filter_values_are_bounded(
+        cls, value: dict[IssueFilterField, list[str | int | bool]]
+    ) -> dict[IssueFilterField, list[str | int | bool]]:
+        for field, values in value.items():
+            if not 1 <= len(values) <= 100:
+                raise ValueError(f"filter {field} must contain between 1 and 100 values")
+            for item in values:
+                if isinstance(item, str):
+                    if not item or len(item) > 256 or any(char in item for char in ":+|"):
+                        raise ValueError(f"filter {field} contains an empty, oversized, or reserved-delimiter value")
+                    if any(ord(char) < 32 for char in item):
+                        raise ValueError(f"filter {field} contains a control character")
+                elif isinstance(item, int) and not isinstance(item, bool) and not -_MAX_OFFSET <= item <= _MAX_OFFSET:
+                    raise ValueError(f"filter {field} integer values must fit in a signed 32-bit integer")
+        return value
+
+    @field_validator("fields")
+    @classmethod
+    def _fields_are_unique(cls, value: list[IssueField] | None) -> list[IssueField] | None:
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("fields must not contain duplicates")
+        return value
+
+
+class SearchIssuesArgs(ListIssuesArgs):
+    keyword: str = Field(min_length=1, max_length=256)
 
 
 class IssueInstanceArgs(ReleaseArgs):
@@ -147,9 +319,28 @@ class IssueHistoryArgs(IssueArgs):
     include_system_events: bool = False
 
 
-class ListScansArgs(StrictModel):
+class ListScansArgs(PageArgs):
     release_id: str | None = Field(default=None, pattern=_DIGITS)
     modified_since: datetime | None = None
+
+
+class ListReportsArgs(PageArgs):
+    pass
+
+
+class ListAssessmentTypesArgs(PageArgs):
+    release_id: str = Field(pattern=_DIGITS)
+    scan_type: Literal["Static", "Dynamic", "Mobile", "Monitoring", "Network", "OpenSource"] = "Static"
+
+
+class ListScanSetupOptionsArgs(StrictModel):
+    lookup_type: Literal[
+        "TechnologyTypes",
+        "LanguageLevels",
+        "ScanTypes",
+        "EntitlementFrequencyTypes",
+        "AuditPreferenceTypes",
+    ]
 
 
 class ScanArgs(StrictModel):
@@ -175,7 +366,7 @@ class ReportArgs(StrictModel):
     report_id: str = Field(pattern=_DIGITS)
 
 
-class ListDataExportsArgs(StrictModel):
+class ListDataExportsArgs(PageArgs):
     data_export_type: DataExportType | None = None
 
 

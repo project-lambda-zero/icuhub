@@ -19,11 +19,12 @@ from icuhub.connectors.fortify_ssc.models import (
     PurgeArtifactArgs,
     PurgeProjectVersionArgs,
     SetIssueSuppressionArgs,
+    UpdateWebhookArgs,
     UploadFprArgs,
 )
 from icuhub.kit.errors import PermissionDenied, StalePlan
 from icuhub.kit.testing import RouteTransport, make_connector
-from icuhub.kit.types import ActionPlan
+from icuhub.kit.types import ActionOutcome, ActionPlan
 
 BASE = "https://ssc.example.test/ssc"
 API = "/ssc/api/v1"
@@ -63,6 +64,36 @@ def _issue_state(**changes: Any) -> dict[str, Any]:
 
 def _success() -> dict[str, Any]:
     return {"status": 200, "json": {"data": {"status": "success"}}}
+
+
+def _webhook_state(**changes: Any) -> dict[str, Any]:
+    return {
+        "id": 77,
+        "objectVersion": 2,
+        "url": "https://hooks.example.test/before",
+        "contentType": "JSON",
+        "description": "before",
+        "active": True,
+        "allowInsecureTLS": False,
+        "monitorApps": "ALL",
+        "monitorEvents": "ALL",
+        "monitoredAppVersionIds": [],
+        "monitoredAppVersionEvents": [],
+        "monitoredGlobalEvents": [],
+        **changes,
+    }
+
+
+def _update_webhook_args(**changes: Any) -> UpdateWebhookArgs:
+    values: dict[str, Any] = {
+        "webhook_id": 77,
+        "object_version": 2,
+        "url": "https://hooks.example.test/after",
+        "description": "after",
+        "active": False,
+    }
+    values.update(changes)
+    return UpdateWebhookArgs(**values)
 
 
 def _spec(name: str) -> Any:
@@ -359,6 +390,108 @@ def test_create_webhook_persists_id_and_verifies_definition() -> None:
     assert outcome.result == {"reconciled": True, "webhook_id": 77}
     assert replay.status == "succeeded"
     assert len(posts) == 1
+
+
+def test_update_webhook_plan_is_non_destructive_and_versioned() -> None:
+    state = _webhook_state()
+    connector = _connector(
+        {("GET", f"{API}/webhooks/77"): lambda request: {"status": 200, "json": {"data": dict(state)}}}
+    )
+    spec = _spec("update_webhook")
+
+    plan = asyncio.run(spec.plan(connector, _update_webhook_args()))
+
+    assert spec.classification == "write"
+    assert _spec("purge_artifact").classification == "destructive"
+    assert plan.changed is True
+    assert plan.preconditions == {"object_version": 2}
+    assert plan.request["method"] == "PUT"
+    assert plan.request["path"] == "/api/v1/webhooks/77"
+    assert plan.request["json"]["objectVersion"] == 2
+    assert plan.diff["before"]["url"] == "https://hooks.example.test/before"
+    assert plan.diff["after"]["url"] == "https://hooks.example.test/after"
+
+
+def test_update_webhook_no_op_does_not_write_or_read_again() -> None:
+    reads: list[Any] = []
+    state = _webhook_state()
+
+    def read(request: Any) -> dict[str, Any]:
+        reads.append(request)
+        return {"status": 200, "json": {"data": dict(state)}}
+
+    connector = _connector({("GET", f"{API}/webhooks/77"): read})
+    spec = _spec("update_webhook")
+    args = _update_webhook_args(
+        url=state["url"],
+        description=state["description"],
+        active=state["active"],
+    )
+    plan = asyncio.run(spec.plan(connector, args))
+    outcome = asyncio.run(spec.apply(connector, plan))
+
+    assert plan.changed is False
+    assert outcome.status == "no_op"
+    assert len(reads) == 1
+
+
+def test_update_webhook_rejects_stale_version_at_plan_and_apply() -> None:
+    state = _webhook_state(objectVersion=3)
+    connector = _connector(
+        {("GET", f"{API}/webhooks/77"): lambda request: {"status": 200, "json": {"data": dict(state)}}}
+    )
+    with pytest.raises(StalePlan, match="before planning"):
+        asyncio.run(_spec("update_webhook").plan(connector, _update_webhook_args()))
+
+    state["objectVersion"] = 2
+    spec = _spec("update_webhook")
+    plan = asyncio.run(spec.plan(connector, _update_webhook_args()))
+    state["objectVersion"] = 3
+    with pytest.raises(StalePlan, match="after planning"):
+        asyncio.run(spec.apply(connector, plan))
+
+
+def test_update_webhook_applies_once_and_reconciles_incremented_version() -> None:
+    state = _webhook_state()
+    writes: list[Any] = []
+
+    def update(request: Any) -> dict[str, Any]:
+        writes.append(request)
+        state.update(json.loads(request.content))
+        state["objectVersion"] = 3
+        return {"status": 200, "json": {"data": dict(state)}}
+
+    connector = _connector(
+        {
+            ("GET", f"{API}/webhooks/77"): lambda request: {"status": 200, "json": {"data": dict(state)}},
+            ("PUT", f"{API}/webhooks/77"): update,
+        }
+    )
+    spec = _spec("update_webhook")
+    plan = asyncio.run(spec.plan(connector, _update_webhook_args()))
+
+    outcome = asyncio.run(spec.apply(connector, plan))
+    replay = asyncio.run(spec.reconcile(connector, plan, outcome))
+
+    assert outcome.status == "succeeded"
+    assert outcome.result == {"reconciled": True, "webhook_id": 77}
+    assert replay.status == "succeeded"
+    assert state["objectVersion"] == 3
+    assert len(writes) == 1
+
+
+def test_update_webhook_readback_mismatch_is_failed() -> None:
+    state = _webhook_state()
+    connector = _connector(
+        {("GET", f"{API}/webhooks/77"): lambda request: {"status": 200, "json": {"data": dict(state)}}}
+    )
+    spec = _spec("update_webhook")
+    plan = asyncio.run(spec.plan(connector, _update_webhook_args()))
+    prior = ActionOutcome(status="outcome_unknown", vendor_ref=plan.target_ref)
+    outcome = asyncio.run(spec.reconcile(connector, plan, prior))
+
+    assert outcome.status == "failed"
+    assert outcome.error == "webhook read-back does not match desired state"
 
 
 def test_write_action_denied_without_write_enabled() -> None:

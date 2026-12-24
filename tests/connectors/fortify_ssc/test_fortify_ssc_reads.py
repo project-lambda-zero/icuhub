@@ -13,16 +13,19 @@ from icuhub.connectors.fortify_ssc import FortifySsc
 from icuhub.connectors.fortify_ssc.connector import DeltaExportArgs, WebhookDeliveryArgs
 from icuhub.connectors.fortify_ssc.models import (
     ArtifactArgs,
+    ArtifactListArgs,
+    CustomTagListArgs,
     IssueAuditArgs,
     IssueCommentArgs,
     IssueDetailArgs,
     IssueListArgs,
     ProbeArgs,
     ProjectVersionListArgs,
+    WebhookArgs,
     WebhookHistoryArgs,
     WebhookListArgs,
 )
-from icuhub.kit.errors import VendorContractError
+from icuhub.kit.errors import BudgetExhausted, VendorContractError
 from icuhub.kit.testing import RouteTransport, make_connector, map_all
 from icuhub.kit.types import ImportedFile
 
@@ -94,9 +97,12 @@ def test_registered_surface_includes_offline_streams_and_all_reads() -> None:
         "get_issue_details",
         "list_issue_audit",
         "list_comments",
+        "list_artifacts",
         "get_artifact",
+        "list_custom_tags",
         "download_fpr",
         "get_delta_export",
+        "get_webhook",
         "list_webhooks",
         "list_webhook_history",
         "get_webhook_delivery",
@@ -166,6 +172,99 @@ def test_list_issues_includes_every_visibility_state() -> None:
     assert seen[0].url.params["showsuppressed"] == "true"
 
 
+def test_project_version_queries_continue_with_bounded_offsets() -> None:
+    seen: list[Any] = []
+
+    def versions(request: Any) -> dict[str, Any]:
+        seen.append(request)
+        start = int(request.url.params["start"])
+        rows = [
+            {"id": 42, "name": "1.0", "project": {"name": "payments"}},
+            {"id": 43, "name": "2.0", "project": {"name": "payments"}},
+            {"id": 44, "name": "1.0", "project": {"name": "billing"}},
+        ]
+        return {"status": 200, "json": {"data": rows[start : start + 2]}}
+
+    connector = _connector({("GET", f"{API}/projectVersions"): versions})
+    args = ProjectVersionListArgs(limit=2, max_pages=2, q="  payments  ", fields="id,name,project.name", orderby="-id")
+    output = asyncio.run(connector.list_project_versions(args))
+
+    assert [record.project_version_id for record in output.records] == [42, 43, 44]
+    assert [request.url.params["start"] for request in seen] == ["0", "2"]
+    for request in seen:
+        assert request.url.params["q"] == "payments"
+        assert request.url.params["fields"] == "id,name,project.name"
+        assert request.url.params["orderby"] == "-id"
+        assert "filter" not in request.url.params
+
+
+def test_issue_filter_query_is_repeated_on_every_page() -> None:
+    seen: list[Any] = []
+
+    def issues(request: Any) -> dict[str, Any]:
+        seen.append(request)
+        start = int(request.url.params["start"])
+        rows = [_issue(), _issue() | {"id": 1002}, _issue() | {"id": 1003}]
+        return {"status": 200, "json": {"data": rows[start : start + 2]}}
+
+    connector = _connector({("GET", f"{API}/projectVersions/42/issues"): issues})
+    args = IssueListArgs(
+        project_version_id=42,
+        limit=2,
+        max_pages=2,
+        q="injection",
+        filter="friority:High",
+        fields="id,issueInstanceId,projectVersionId,revision",
+        orderby="+foundDate",
+    )
+    output = asyncio.run(connector.list_issues(args))
+
+    assert [issue.issue_id for issue in output.issues] == [1001, 1002, 1003]
+    assert [request.url.params["start"] for request in seen] == ["0", "2"]
+    for request in seen:
+        assert request.url.params["q"] == "injection"
+        assert request.url.params["filter"] == "friority:High"
+        assert request.url.params["orderby"] == "+foundDate"
+
+
+def test_issue_list_refuses_to_exceed_page_budget() -> None:
+    seen: list[Any] = []
+
+    def issues(request: Any) -> dict[str, Any]:
+        seen.append(request)
+        return {"status": 200, "json": {"data": [_issue()]}}
+
+    connector = _connector({("GET", f"{API}/projectVersions/42/issues"): issues})
+    args = IssueListArgs(project_version_id=42, limit=1, max_pages=1)
+
+    with pytest.raises(BudgetExhausted, match="exceeded 1 pages"):
+        asyncio.run(connector.list_issues(args))
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"q": "   "},
+        {"q": "bad\nquery"},
+        {"fields": "id,,name"},
+        {"fields": "id name"},
+        {"orderby": "--id"},
+        {"max_pages": 0},
+    ],
+)
+def test_project_version_list_rejects_invalid_query_controls(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        ProjectVersionListArgs(**kwargs)
+
+
+def test_issue_list_rejects_blank_or_control_character_filter() -> None:
+    with pytest.raises(ValueError, match="must not be blank"):
+        IssueListArgs(project_version_id=42, filter="  ")
+    with pytest.raises(ValueError, match="control characters"):
+        IssueListArgs(project_version_id=42, filter="status:Open\u0000")
+
+
 def test_issue_detail_rejects_cross_project_response() -> None:
     connector = _connector(
         {("GET", f"{API}/issueDetails/1001"): {"status": 200, "json": {"data": _issue() | {"projectVersionId": 99}}}}
@@ -233,6 +332,69 @@ def test_comment_artifact_and_webhook_history_reads_validate_identity() -> None:
     assert webhooks.webhooks[0].webhook_id == 77
     assert history.deliveries[0].delivery_id == 900
     assert delivery.delivery.status == "SUCCESS"
+
+
+def test_artifact_custom_tag_and_webhook_reads_return_typed_records() -> None:
+    artifact = {
+        "id": 501,
+        "projectVersionId": 42,
+        "status": "PROCESS_COMPLETE",
+        "indexed": True,
+        "versionNumber": 1,
+        "purged": False,
+    }
+    custom_tag = {
+        "guid": "11111111-1111-1111-1111-111111111111",
+        "name": "Review state",
+        "tagType": "LIST",
+        "objectVersion": 3,
+        "valueList": [
+            {
+                "customTagValueGuid": "22222222-2222-2222-2222-222222222222",
+                "value": "Confirmed",
+                "defaultValue": True,
+            }
+        ],
+    }
+    connector = _connector(
+        {
+            ("GET", f"{API}/projectVersions/42/artifacts"): {"status": 200, "json": {"data": [artifact]}},
+            ("GET", f"{API}/customTags"): {"status": 200, "json": {"data": [custom_tag]}},
+            ("GET", f"{API}/webhooks/77"): {"status": 200, "json": {"data": _webhook()}},
+        }
+    )
+
+    artifacts = asyncio.run(connector.list_artifacts(ArtifactListArgs(project_version_id=42)))
+    tags = asyncio.run(connector.list_custom_tags(CustomTagListArgs()))
+    webhook = asyncio.run(connector.get_webhook(WebhookArgs(webhook_id=77)))
+
+    assert artifacts.artifacts[0].artifact_id == 501
+    assert tags.custom_tags[0].value_list[0].value == "Confirmed"
+    assert tags.custom_tags[0].value_list[0].default_value is True
+    assert webhook.webhook.object_version == 2
+
+
+def test_new_reads_reject_mismatched_vendor_identity() -> None:
+    artifact = {
+        "id": 501,
+        "projectVersionId": 99,
+        "status": "PROCESS_COMPLETE",
+        "versionNumber": 1,
+    }
+    connector = _connector(
+        {
+            ("GET", f"{API}/projectVersions/42/artifacts"): {"status": 200, "json": {"data": [artifact]}},
+            ("GET", f"{API}/webhooks/77"): {
+                "status": 200,
+                "json": {"data": _webhook() | {"id": 78}},
+            },
+        }
+    )
+
+    with pytest.raises(VendorContractError, match="another project version"):
+        asyncio.run(connector.list_artifacts(ArtifactListArgs(project_version_id=42)))
+    with pytest.raises(VendorContractError, match="different identity"):
+        asyncio.run(connector.get_webhook(WebhookArgs(webhook_id=77)))
 
 
 @pytest.mark.parametrize(

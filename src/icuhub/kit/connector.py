@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 from pydantic import BaseModel
 
 from icuhub.kit.errors import ConfigError
-from icuhub.kit.types import ConnectorConfig, HealthReport, Scope, SecretRef, TargetRecord
+from icuhub.kit.types import ActionSubmission, ConnectorConfig, HealthReport, Scope, SecretRef, TargetRecord
 
 if TYPE_CHECKING:
     from icuhub.kit.auth import AuthStrategy, RefreshCoordinator
@@ -221,6 +221,7 @@ class ActionSpec:
     input_model: type[BaseModel]
     idempotency: str
     stability: str
+    output_model: type[BaseModel] = ActionSubmission
 
 
 @dataclass(frozen=True)
@@ -494,6 +495,7 @@ def _check_action(cls: type, spec: ActionSpec) -> None:
     owner = f"action {spec.name!r}"
     _check_capability(cls, owner, spec.capability)
     _check_model(cls, owner + " input", spec.input_model)
+    _check_model(cls, owner + " output", spec.output_model)
     if spec.classification not in _ACTION_CLASSES:
         raise _fail(cls, f"{owner} classification {spec.classification!r} is not valid")
     if spec.idempotency not in _IDEMPOTENCY:

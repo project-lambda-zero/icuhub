@@ -17,18 +17,27 @@ from mcp import types
 from mcp.server.context import ServerRequestContext  # type: ignore[attr-defined]
 from mcp.server.lowlevel.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from icuhub.api.auth import MCP_CALLER_SCOPE_KEY
 from icuhub.api.problems import AuthenticationError
 from icuhub.connectors import CONNECTORS
-from icuhub.core.actions import submit_action
+from icuhub.core.actions import (
+    ACTION_STATUS_LIMIT_MAX,
+    ActionStatus,
+    get_action_status,
+    list_action_statuses,
+    submit_action,
+)
 from icuhub.core.auth_types import Caller
 from icuhub.core.connections import list_connections, owner_predicates, require_personal_owner
 from icuhub.core.policy import PolicyInput, effective_outcome, evaluate
 from icuhub.core.services import get_services
 from icuhub.kit.connector import Connector
+from icuhub.kit.errors import NotFound
+from icuhub.kit.types import ActionSubmission
 from icuhub.storage.db import session_scope
 from icuhub.storage.models import Connection, PolicyRule, Tenant
 
@@ -38,6 +47,27 @@ SERVER_NAME = "icuhub"
 SERVER_VERSION = "0.1.0"
 CONSUMER_READ_SCOPE = "connections:read"
 CONSUMER_WRITE_SCOPE = "actions:execute"
+_GET_ACTION_STATUS = "get_action_status"
+_LIST_ACTION_STATUSES = "list_action_statuses"
+_RESERVED_TOOLS = frozenset({_GET_ACTION_STATUS, _LIST_ACTION_STATUSES})
+
+
+class _GetActionStatusInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_id: uuid.UUID
+
+
+class _ListActionStatusesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(default=50, ge=1, le=ACTION_STATUS_LIMIT_MAX)
+
+
+class _ListActionStatusesOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    actions: list[ActionStatus] = Field(max_length=ACTION_STATUS_LIMIT_MAX)
 
 
 def build_session_manager() -> StreamableHTTPSessionManager:
@@ -78,6 +108,16 @@ async def _rules_and_switches(session: AsyncSession, caller: Caller) -> tuple[li
     return rules, deployment, tenant_on
 
 
+def _read_output_schema(output_model: type[BaseModel]) -> dict[str, Any]:
+    """Describe the existing ``{"result": ...}`` read envelope without hiding the connector schema."""
+    return {
+        "type": "object",
+        "properties": {"result": output_model.model_json_schema()},
+        "required": ["result"],
+        "additionalProperties": False,
+    }
+
+
 def _tool_for(slug: str, name: str, spec: Any, read: bool) -> types.Tool:
     destructive = not read and spec.classification == "destructive"
     function = spec.fn if read else spec.plan
@@ -88,17 +128,60 @@ def _tool_for(slug: str, name: str, spec: Any, read: bool) -> types.Tool:
         idempotent_hint=read or spec.idempotency != "none",
         open_world_hint=True,
     )
+    description = inspect.getdoc(function)
+    if description is None:
+        description = (
+            f"Run the read-only {name} operation on {slug}."
+            if read
+            else f"Submit {name} on {slug} through durable policy, approval, and execution gates."
+        )
     return types.Tool(
         name=f"{slug}.{name}",
-        description=inspect.getdoc(function) or f"{name} on {slug}",
+        description=description,
         input_schema=spec.input_model.model_json_schema(),
+        output_schema=_read_output_schema(spec.output_model) if read else spec.output_model.model_json_schema(),
         annotations=annotations,
     )
 
 
+def _status_tools(slug: str) -> list[types.Tool]:
+    annotations = types.ToolAnnotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+    return [
+        types.Tool(
+            name=f"{slug}.{_GET_ACTION_STATUS}",
+            description=(
+                "Read one durable action owned by this connection, including state, result, error class, "
+                "correlation, timestamps, and its nonsecret approval-bound plan diff and preconditions."
+            ),
+            input_schema=_GetActionStatusInput.model_json_schema(),
+            output_schema=ActionStatus.model_json_schema(),
+            annotations=annotations,
+        ),
+        types.Tool(
+            name=f"{slug}.{_LIST_ACTION_STATUSES}",
+            description=(
+                f"List the newest durable actions for this connection, bounded to at most "
+                f"{ACTION_STATUS_LIMIT_MAX} nonsecret status records."
+            ),
+            input_schema=_ListActionStatusesInput.model_json_schema(),
+            output_schema=_ListActionStatusesOutput.model_json_schema(),
+            annotations=annotations,
+        ),
+    ]
+
+
 def _json_operations(cls: type[Connector]) -> dict[str, Any]:
     """Only JSON-safe reads are MCP tools; binary archives remain dedicated REST operations."""
-    return {name: spec for name, spec in cls.operations().items() if not spec.binary}
+    return {
+        name: spec
+        for name, spec in cls.operations().items()
+        if not spec.binary and name not in _RESERVED_TOOLS
+    }
 
 
 async def _list_tools(
@@ -112,6 +195,8 @@ async def _list_tools(
         for connection in connections:
             if connection.status != "active":
                 continue
+            if caller.has_scope(CONSUMER_WRITE_SCOPE):
+                tools.extend(_status_tools(connection.slug))
             cls: type[Connector] | None = CONNECTORS.get(connection.kind)
             if cls is None:
                 continue
@@ -123,7 +208,7 @@ async def _list_tools(
             specs += [
                 (n, s, False)
                 for n, s in cls.actions().items()
-                if caller.kind != "consumer" or caller.has_scope(CONSUMER_WRITE_SCOPE)
+                if n not in _RESERVED_TOOLS and (caller.kind != "consumer" or caller.has_scope(CONSUMER_WRITE_SCOPE))
             ]
             for name, spec, read in specs:
                 if connection.allowed_operations is not None and name not in connection.allowed_operations:
@@ -173,6 +258,24 @@ async def _call_tool(ctx: ServerRequestContext[Any], params: types.CallToolReque
         ).scalar_one_or_none()
         if row is None or row.status != "active":
             return _error("unknown or inactive connection")
+        if name in _RESERVED_TOOLS:
+            if not caller.has_scope(CONSUMER_WRITE_SCOPE):
+                return _error("consumer token lacks the actions:execute scope")
+            try:
+                if name == _GET_ACTION_STATUS:
+                    parsed = _GetActionStatusInput.model_validate(args)
+                    status = await get_action_status(
+                        session, caller, parsed.action_id, connection_id=row.id
+                    )
+                    return _ok(status.model_dump(mode="json"))
+                parsed_list = _ListActionStatusesInput.model_validate(args)
+                statuses = await list_action_statuses(session, caller, row.id, limit=parsed_list.limit)
+                output = _ListActionStatusesOutput(actions=statuses)
+                return _ok(output.model_dump(mode="json"))
+            except ValidationError:
+                return _error("invalid action status arguments")
+            except NotFound:
+                return _error("action not found")
         cls: type[Connector] | None = CONNECTORS.get(row.kind)
         if cls is None:
             return _error("connector kind not registered")
@@ -198,5 +301,6 @@ async def _call_tool(ctx: ServerRequestContext[Any], params: types.CallToolReque
                 idempotency_key=str(idempotency_key),
                 correlation_id=cid,
             )
-            return _ok({"action_id": str(action.id), "state": action.state, "correlation_id": cid})
+            output = ActionSubmission(action_id=action.id, state=action.state, correlation_id=cid)
+            return _ok(output.model_dump(mode="json"))
     return _error("connection has no such operation or action")

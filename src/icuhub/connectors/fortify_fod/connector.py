@@ -34,14 +34,20 @@ from icuhub.connectors.fortify_fod.models import (
     IssueHistoryArgs,
     IssueInstanceArgs,
     ListApplicationsArgs,
+    ListAssessmentTypesArgs,
     ListDataExportsArgs,
+    ListIssuesArgs,
     ListReleasesArgs,
+    ListReportsArgs,
     ListScansArgs,
+    ListScanSetupOptionsArgs,
     MicroservicesArgs,
+    PageArgs,
     ReleaseArgs,
     ReleaseScanArgs,
     ReportArgs,
     ScanRecord,
+    SearchIssuesArgs,
     StartScanInput,
     VendorListOutput,
     VendorObjectOutput,
@@ -174,6 +180,12 @@ def _bulk_edit_error_codes(body: Any) -> list[int] | None:
     return codes
 
 
+def _filter_value(value: str | int | bool) -> str:
+    if isinstance(value, bool):
+        return str(value).lower()
+    return str(value)
+
+
 def _contains_integer_id(value: Any, key: str, wanted: int) -> bool:
     if isinstance(value, dict):
         if value.get(key) == wanted:
@@ -240,6 +252,59 @@ class FortifyFod(Connector):
             raise VendorContractError("FoD response must be a JSON object")
         return body
 
+    async def _page(
+        self,
+        path: str,
+        *,
+        offset: int,
+        limit: int,
+        params: dict[str, Any] | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        result = await self.http.request(
+            "GET",
+            path,
+            params={**(params or {}), "offset": offset, "limit": limit},
+            expected=(200, 202),
+        )
+        if result.status == 202:
+            raise TransientVendorError(f"FoD repository is updating at {path}")
+        body = _json_object(result)
+        if body.get("offset") != offset:
+            raise VendorContractError(f"FoD echoed offset {body.get('offset')!r} for requested offset {offset}")
+        items = body.get("items")
+        total = body.get("totalCount")
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise VendorContractError("FoD page items must be a list of objects")
+        if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+            raise VendorContractError("FoD totalCount must be a non-negative integer")
+        if len(items) > limit:
+            raise VendorContractError(f"FoD returned {len(items)} records for requested limit {limit}")
+        if not items and offset < total:
+            raise VendorContractError(f"empty page at offset {offset} before totalCount {total}")
+        if offset + len(items) > total:
+            raise VendorContractError(f"page at offset {offset} overruns totalCount {total}")
+        return items, total
+
+    @staticmethod
+    def _list_output(
+        records: list[dict[str, Any]], *, total_count: int, page_args: PageArgs, raw_count: int | None = None
+    ) -> VendorListOutput:
+        consumed = len(records) if raw_count is None else raw_count
+        next_offset = page_args.offset + consumed if page_args.offset + consumed < total_count else None
+        return VendorListOutput(
+            records=records,
+            total_count=total_count,
+            offset=page_args.offset,
+            limit=page_args.limit,
+            next_offset=next_offset,
+        )
+
+    async def _list_page(
+        self, path: str, args: PageArgs, *, params: dict[str, Any] | None = None
+    ) -> VendorListOutput:
+        records, total = await self._page(path, offset=args.offset, limit=args.limit, params=params)
+        return self._list_output(records, total_count=total, page_args=args)
+
     async def _pages(
         self, path: str, *, params: dict[str, Any] | None = None
     ) -> AsyncIterator[list[dict[str, Any]]]:
@@ -249,33 +314,18 @@ class FortifyFod(Connector):
         while total is None or offset < total:
             if pages >= _MAX_PAGES:
                 raise BudgetExhausted(f"FoD pagination of {path} exceeded {_MAX_PAGES} pages")
-            result = await self.http.request(
-                "GET",
+            items, page_total = await self._page(
                 path,
-                params={**(params or {}), "offset": offset, "limit": self._config().page_size},
-                expected=(200, 202),
+                offset=offset,
+                limit=self._config().page_size,
+                params=params,
             )
-            if result.status == 202:
-                raise TransientVendorError(f"FoD repository is updating at {path}")
-            body = _json_object(result)
-            if body.get("offset") != offset:
-                raise VendorContractError(f"FoD echoed offset {body.get('offset')!r} for requested offset {offset}")
-            items = body.get("items")
-            page_total = body.get("totalCount")
-            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-                raise VendorContractError("FoD page items must be a list of objects")
-            if isinstance(page_total, bool) or not isinstance(page_total, int) or page_total < 0:
-                raise VendorContractError("FoD totalCount must be a non-negative integer")
             if total is None:
                 total = page_total
             elif page_total != total:
                 raise VendorContractError(f"totalCount changed from {total} to {page_total} during traversal")
             if not items:
-                if total == 0 and offset == 0:
-                    return
-                raise VendorContractError(f"empty page at offset {offset} before totalCount {total}")
-            if offset + len(items) > total:
-                raise VendorContractError(f"page at offset {offset} overruns totalCount {total}")
+                return
             yield items
             pages += 1
             offset += len(items)
@@ -331,6 +381,18 @@ class FortifyFod(Connector):
             record = await self._lookup_vulnerability(release_id, vuln_id)
             states[vuln_id] = {field: record.get(field) for field in _STATUS_FIELDS}
         return states
+
+    async def _lookup_items(self, lookup_type: str) -> VendorListOutput:
+        body = await self._object(f"{_API}/lookup-items", params={"type": lookup_type})
+        items = body.get("items")
+        total = body.get("totalCount")
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise VendorContractError("FoD lookup items must be a list of objects")
+        if total != len(items):
+            raise VendorContractError("FoD lookup response is incomplete")
+        if len(items) > _MAX_UNPAGED:
+            raise BudgetExhausted(f"FoD lookup response exceeded {_MAX_UNPAGED} records")
+        return VendorListOutput(records=items, total_count=len(items))
 
     async def _download_result(
         self, path: str, *, params: dict[str, Any] | None = None
@@ -405,8 +467,7 @@ class FortifyFod(Connector):
     @operation("list_applications", input_model=ListApplicationsArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
     async def list_applications(self, args: ListApplicationsArgs) -> VendorListOutput:
         params = {"modifiedStartDate": args.modified_since.isoformat()} if args.modified_since else None
-        records = await self._collect(f"{_API}/applications", params=params)
-        return VendorListOutput(records=records, total_count=len(records))
+        return await self._list_page(f"{_API}/applications", args, params=params)
 
     @operation("list_microservices", input_model=MicroservicesArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
     async def list_microservices(self, args: MicroservicesArgs) -> VendorListOutput:
@@ -425,8 +486,7 @@ class FortifyFod(Connector):
     async def list_releases(self, args: ListReleasesArgs) -> VendorListOutput:
         path = f"{_API}/applications/{args.application_id}/releases" if args.application_id else f"{_API}/releases"
         params = {"modifiedStartDate": args.modified_since.isoformat()} if args.modified_since else None
-        records = await self._collect(path, params=params)
-        return VendorListOutput(records=records, total_count=len(records))
+        return await self._list_page(path, args, params=params)
 
     @operation("get_release", input_model=ReleaseArgs, output_model=VendorObjectOutput, classification="read", capability="FindingSource")
     async def get_release(self, args: ReleaseArgs) -> VendorObjectOutput:
@@ -435,6 +495,45 @@ class FortifyFod(Connector):
     @operation("get_application", input_model=ApplicationArgs, output_model=VendorObjectOutput, classification="read", capability="FindingSource")
     async def get_application(self, args: ApplicationArgs) -> VendorObjectOutput:
         return VendorObjectOutput(record=await self._object(f"{_API}/applications/{args.application_id}"))
+
+    @staticmethod
+    def _issue_params(args: ListIssuesArgs) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "excludeFilters": "true",
+            "includeFixed": str(args.include_fixed).lower(),
+            "includeSuppressed": str(args.include_suppressed).lower(),
+        }
+        if args.filters:
+            params["filters"] = "+".join(
+                f"{field}:" + "|".join(_filter_value(value) for value in values)
+                for field, values in args.filters.items()
+            )
+        if args.modified_since is not None:
+            # FoD documents this issue-specific delta parameter as YYYY/MM/DD.
+            params["lastModifiedDate"] = args.modified_since.strftime("%Y/%m/%d")
+        if args.fields is not None:
+            params["fields"] = ",".join(args.fields)
+        if args.sort is not None:
+            params["orderBy"] = args.sort
+            params["orderByDirection"] = args.direction
+        if isinstance(args, SearchIssuesArgs):
+            params["keywordSearch"] = args.keyword
+        return params
+
+    async def _issue_list_page(self, args: ListIssuesArgs) -> VendorListOutput:
+        return await self._list_page(
+            _VULNERABILITIES_PATH.format(release_id=args.release_id),
+            args,
+            params=self._issue_params(args),
+        )
+
+    @operation("list_issues", input_model=ListIssuesArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
+    async def list_issues(self, args: ListIssuesArgs) -> VendorListOutput:
+        return await self._issue_list_page(args)
+
+    @operation("search_issues", input_model=SearchIssuesArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
+    async def search_issues(self, args: SearchIssuesArgs) -> VendorListOutput:
+        return await self._issue_list_page(args)
 
     @operation("get_issue", input_model=IssueInstanceArgs, output_model=VendorObjectOutput, classification="read", capability="FindingSource")
     async def get_issue(self, args: IssueInstanceArgs) -> VendorObjectOutput:
@@ -478,17 +577,47 @@ class FortifyFod(Connector):
     @operation("list_scans", input_model=ListScansArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
     async def list_scans(self, args: ListScansArgs) -> VendorListOutput:
         if args.release_id:
-            records = await self._collect(f"{_API}/releases/{args.release_id}/scans")
-        else:
-            params = {"modifiedStartDate": args.modified_since.isoformat()} if args.modified_since else None
-            records = await self._collect(f"{_API}/scans", params=params)
-        if args.release_id and args.modified_since:
-            records = [record for record in records if _scan_time(record) >= args.modified_since]
-        return VendorListOutput(records=records, total_count=len(records))
+            records, total = await self._page(
+                f"{_API}/releases/{args.release_id}/scans",
+                offset=args.offset,
+                limit=args.limit,
+            )
+            if args.modified_since:
+                filtered = [record for record in records if _scan_time(record) >= args.modified_since]
+                return self._list_output(filtered, total_count=total, page_args=args, raw_count=len(records))
+            return self._list_output(records, total_count=total, page_args=args)
+        params = {"modifiedStartDate": args.modified_since.isoformat()} if args.modified_since else None
+        return await self._list_page(f"{_API}/scans", args, params=params)
 
     @operation("get_scan", input_model=ReleaseScanArgs, output_model=VendorObjectOutput, classification="read", capability="FindingSource")
     async def get_scan(self, args: ReleaseScanArgs) -> VendorObjectOutput:
         return VendorObjectOutput(record=await self._object(f"{_API}/releases/{args.release_id}/scans/{args.scan_id}"))
+
+    @operation("list_assessment_types", input_model=ListAssessmentTypesArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
+    async def list_assessment_types(self, args: ListAssessmentTypesArgs) -> VendorListOutput:
+        return await self._list_page(
+            f"{_API}/releases/{args.release_id}/assessment-types",
+            args,
+            params={"scanType": args.scan_type},
+        )
+
+    @operation("list_scan_setup_options", input_model=ListScanSetupOptionsArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
+    async def list_scan_setup_options(self, args: ListScanSetupOptionsArgs) -> VendorListOutput:
+        return await self._lookup_items(args.lookup_type)
+
+    @operation("list_tenant_entitlements", input_model=EmptyArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
+    async def list_tenant_entitlements(self, args: EmptyArgs) -> VendorListOutput:
+        body = await self._value(f"{_API}/tenant-entitlements")
+        records = body.get("tenantEntitlements") if isinstance(body, dict) else body
+        if not isinstance(records, list) or not all(isinstance(record, dict) for record in records):
+            raise VendorContractError("FoD tenant entitlements must be a list of objects")
+        if len(records) > _MAX_UNPAGED:
+            raise BudgetExhausted(f"FoD entitlement response exceeded {_MAX_UNPAGED} records")
+        return VendorListOutput(records=records, total_count=len(records))
+
+    @operation("get_import_scan_session", input_model=ReleaseArgs, output_model=VendorObjectOutput, classification="read", capability="FindingSource")
+    async def get_import_scan_session(self, args: ReleaseArgs) -> VendorObjectOutput:
+        return VendorObjectOutput(record=await self._object(f"{_API}/releases/{args.release_id}/import-scan-session-id"))
 
     @operation("download_fpr", input_model=DownloadFprArgs, output_model=DownloadOutput, classification="read", capability="FindingSource")
     async def download_fpr(self, args: DownloadFprArgs) -> DownloadOutput:
@@ -500,6 +629,14 @@ class FortifyFod(Connector):
             vendor_ref=f"fortify_fod:release:{args.release_id}:{args.scan_type}:fpr",
         )
 
+    @operation("list_reports", input_model=ListReportsArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
+    async def list_reports(self, args: ListReportsArgs) -> VendorListOutput:
+        return await self._list_page(f"{_API}/reports", args)
+
+    @operation("list_report_templates", input_model=EmptyArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
+    async def list_report_templates(self, args: EmptyArgs) -> VendorListOutput:
+        return await self._lookup_items("ReportTemplateTypes")
+
     @operation("get_report", input_model=ReportArgs, output_model=VendorObjectOutput, classification="read", capability="FindingSource")
     async def get_report(self, args: ReportArgs) -> VendorObjectOutput:
         return VendorObjectOutput(record=await self._object(f"{_API}/reports/{args.report_id}"))
@@ -510,20 +647,26 @@ class FortifyFod(Connector):
 
     @operation("list_data_exports", input_model=ListDataExportsArgs, output_model=VendorListOutput, classification="read", capability="FindingSource")
     async def list_data_exports(self, args: ListDataExportsArgs) -> VendorListOutput:
-        records = await self._collect(f"{_API}/reports/dataexports")
-        if args.data_export_type:
-            records = [record for record in records if record.get("dataExportType") == args.data_export_type]
-        return VendorListOutput(records=records, total_count=len(records))
+        params = {"filters": f"dataExportType:{args.data_export_type}"} if args.data_export_type else None
+        return await self._list_page(f"{_API}/reports/dataexports", args, params=params)
 
     @operation("get_data_export", input_model=DataExportArgs, output_model=VendorObjectOutput, classification="read", capability="FindingSource")
     async def get_data_export(self, args: DataExportArgs) -> VendorObjectOutput:
-        records = await self._collect(f"{_API}/reports/dataexports")
-        matches = [record for record in records if str(record.get("dataExportId")) == args.data_export_id]
-        if not matches:
+        records, total = await self._page(
+            f"{_API}/reports/dataexports",
+            offset=0,
+            limit=2,
+            params={"filters": f"dataExportId:{args.data_export_id}"},
+        )
+        if not records:
+            if total != 0:
+                raise VendorContractError("FoD data export lookup returned no records with a nonzero totalCount")
             raise NotFound(f"FoD data export {args.data_export_id} was not found")
-        if len(matches) != 1:
+        if len(records) != 1 or total != 1:
             raise VendorContractError(f"FoD data export {args.data_export_id} is not unique")
-        record = matches[0]
+        record = records[0]
+        if str(record.get("dataExportId")) != args.data_export_id:
+            raise VendorContractError("data export lookup returned a different id")
         if args.expected_type and record.get("dataExportType") != args.expected_type:
             raise VendorContractError("data export response has a different type")
         return VendorObjectOutput(record=record)
@@ -579,34 +722,34 @@ class FortifyFod(Connector):
         else:
             cursor = SnapshotCursor(snapshot_id=f"fortify_fod:data_exports:{self.ctx.clock().isoformat()}", started_at=self.ctx.clock())
         done = set(cursor.targets_done)
-        jobs = await self._collect(f"{_API}/reports/dataexports")
-        for job in jobs:
-            export_id = str(_int_required(job, "dataExportId"))
-            if export_id in done:
-                continue
-            status = _str_required(job, "dataExportStatusType")
-            if status not in {"Started", "Completed", "Failed", "Queued", "Canceled"}:
-                raise VendorContractError(f"unknown FoD data export status {status!r}")
-            export_type = _str_required(job, "dataExportType")
-            if export_type not in _EXPORT_TYPES:
-                raise VendorContractError(f"unknown FoD data export type {export_type!r}")
-            download: dict[str, Any] = {"ready": False, "sha256": None, "size_bytes": 0, "content_base64": None}
-            if status == "Completed":
-                completed = await self._download(
-                    f"{_API}/reports/dataexports/{export_id}/download",
-                    vendor_ref=f"fortify_fod:data_export:{export_id}",
-                )
-                if not completed.ready:
-                    raise TransientVendorError(f"completed FoD export {export_id} is not downloadable")
-                download = {
-                    "ready": True,
-                    "sha256": completed.sha256,
-                    "size_bytes": completed.size_bytes,
-                    "content_base64": completed.content_base64,
-                }
-            done.add(export_id)
-            cursor = cursor.model_copy(update={"targets_done": sorted(done)})
-            yield RawBatch(records=[{"job": job, "download": download}], checkpoint=cursor, complete=False)
+        async for jobs in self._pages(f"{_API}/reports/dataexports"):
+            for job in jobs:
+                export_id = str(_int_required(job, "dataExportId"))
+                if export_id in done:
+                    continue
+                status = _str_required(job, "dataExportStatusType")
+                if status not in {"Started", "Completed", "Failed", "Queued", "Canceled"}:
+                    raise VendorContractError(f"unknown FoD data export status {status!r}")
+                export_type = _str_required(job, "dataExportType")
+                if export_type not in _EXPORT_TYPES:
+                    raise VendorContractError(f"unknown FoD data export type {export_type!r}")
+                download: dict[str, Any] = {"ready": False, "sha256": None, "size_bytes": 0, "content_base64": None}
+                if status == "Completed":
+                    completed = await self._download(
+                        f"{_API}/reports/dataexports/{export_id}/download",
+                        vendor_ref=f"fortify_fod:data_export:{export_id}",
+                    )
+                    if not completed.ready:
+                        raise TransientVendorError(f"completed FoD export {export_id} is not downloadable")
+                    download = {
+                        "ready": True,
+                        "sha256": completed.sha256,
+                        "size_bytes": completed.size_bytes,
+                        "content_base64": completed.content_base64,
+                    }
+                done.add(export_id)
+                cursor = cursor.model_copy(update={"targets_done": sorted(done)})
+                yield RawBatch(records=[{"job": job, "download": download}], checkpoint=cursor, complete=False)
         yield RawBatch(records=[], checkpoint=cursor, complete=True)
 
     @mapper("data_exports", version=1)
