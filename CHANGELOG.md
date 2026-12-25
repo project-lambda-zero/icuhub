@@ -9,6 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ### Added
 
 - `POST /v1/connections/test` runs the connector's real health check with the ordinary connection-creation payload, creates and attaches credentials automatically, and saves only healthy or degraded results. Failing, unevaluated, and exceptional tests roll back so corrected retries do not leave duplicate connections or credentials. The caller's exact connection scope is preserved, and consumer health checks accept either manage or read permission.
+- Local sign-in and registration are enabled by default for loopback deployments. Without SMTP, registration immediately creates a usable account with existing password screening and atomic personal ownership bootstrap, without claiming email delivery. SMTP retains pending-account email activation, and recovery still requires real delivery.
 
 - Personal OIDC identities with first-login bootstrap, immutable per-user connection ownership, connection-and-field-bound AAD v2 credentials, active-user row-level security, emergency administration without credential decryption, and full connector manifest endpoints.
 - Expand/backfill/contract migrations for explicit legacy owner mapping, credential rewrap, and fail-closed quarantine of unmapped or ambiguous personal execution state.
@@ -59,6 +60,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Local sign-in, registration, recovery, and enterprise SSO remain independently configurable; local authentication and Keycloak SSO can be active together. Browser Origin and cookie handling default to the loopback API origin, while public listeners still require explicit deployment configuration.
 - Connection CRUD, credential resolution, runtime operations, actions, sync, webhooks, notifications, ticket routes, exception convergence, source archives, and MCP sessions now require and preserve durable personal owner identity; legacy ownerless execution fails closed.
 - MCP accepts only a fresh single-use `icuhub-mcp` grant token on every request; personal REST and background work have no service-account or global owner fallback. Consumer account reauthorization supersedes the previous active grant and revokes its tokens.
 - Real vendor HTTP uses direct DNS-pinned egress. Forward-proxy configuration fails closed because remote proxy DNS cannot provide the required address pinning; NetworkPolicy remains a separate required layer.
@@ -77,6 +79,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Migration 0018 corrects the create, lookup, and rotate browser-session functions to return `csrf_hash` as text, allowing successful local authentication to issue and maintain browser sessions without changing existing rows.
+- Enterprise and direct negotiated-JSON consent now has an explicit nullable CSRF contract for AILA while local browser consent retains session and double-cookie CSRF validation.
+- New and duplicate no-SMTP registrations return the same neutral account-ready response. Duplicate attempts leave the existing credentials, verified state, and ownership unchanged, preventing account enumeration.
 - Jira Cloud issue creation now reads the authoritative issue before success and persists the mapper-compatible `issue_id:fields.updated` revision, preventing ICUHUB echo actions and duplicate remediation. A failed post-create read-back is `outcome_unknown`, not a definitive failure.
 - Jira OAuth refresh-token rotation reaches durable credential storage before the replacement token is used; persistence failures retain the prior held token and never fall back to memory-only rotation.
 - Action leases now renew throughout re-planning and vendor execution. Crash recovery after a vendor write preserves `outcome_unknown`, avoids a duplicate create, and records a digest-verified terminal outcome evidence item.
@@ -91,6 +96,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Route TLS private keys are removed before raw persistence and remain absent from plans, outcomes, database views, and signed evidence.
 - Archer action planning permits only declared authentication and read-only POST endpoints, and cached clients no longer retain the planning facade into apply.
 - One-shot test scenarios dispose per-loop database pools before loop shutdown, preventing connection exhaustion across the offline suite.
+
+### Upgrade notes
+
+- Apply migration 0018 through the existing migration path before using local browser sessions; existing rows are preserved. AILA deployments include the compatible subtree and deployment updates.
 
 ## [0.0.7] - 2026-12-17 -- Scoped reusable credentials and Jira form metadata
 

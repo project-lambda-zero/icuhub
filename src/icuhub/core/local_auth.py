@@ -37,6 +37,7 @@ from icuhub.settings import Settings
 from icuhub.storage import local_auth as store
 
 __all__ = [
+    "ACCOUNT_CREATED_RESPONSE",
     "BROWSER_SESSION_COOKIE_NAME",
     "GENERIC_EMAIL_REQUEST_RESPONSE",
     "DeploymentSmtpMailer",
@@ -62,6 +63,7 @@ __all__ = [
 ]
 
 BROWSER_SESSION_COOKIE_NAME = "__Host-icuhub_session"
+ACCOUNT_CREATED_RESPONSE = "Account ready. Sign in to continue."
 GENERIC_EMAIL_REQUEST_RESPONSE = "If the request is permitted, an email with next steps has been sent."
 _GENERIC_LOGIN = "invalid email or password"
 _GENERIC_VERIFICATION = "email verification could not be completed"
@@ -455,8 +457,11 @@ class LocalAuthService:
         breach_checker: PasswordBreachChecker | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
-        if (settings.signup_enabled or settings.recovery_enabled) and mailer is None:
-            raise LocalAuthConfigurationError("signup and recovery require a deployment SMTP mailer")
+        email_delivery_required = settings.recovery_enabled or (
+            settings.signup_enabled and settings.smtp_delivery_configured
+        )
+        if email_delivery_required and mailer is None:
+            raise LocalAuthConfigurationError("verification and recovery delivery require a deployment SMTP mailer")
         self.settings = settings
         self._engine = engine
         self._mailer = mailer
@@ -489,6 +494,10 @@ class LocalAuthService:
         await self._drain_deliveries()
         if isinstance(self._breach_checker, HibpPasswordBreachChecker):
             await self._breach_checker.aclose()
+
+    @property
+    def email_delivery_enabled(self) -> bool:
+        return self._mailer is not None
 
     def _now(self) -> datetime:
         now = self._clock()
@@ -546,6 +555,18 @@ class LocalAuthService:
         password_hash = await self._screen_and_hash(password)
         token = _new_secret()
         expires_at = now + timedelta(seconds=self.settings.local_auth_verification_ttl_seconds)
+        if self._mailer is None:
+            # Existing accounts are an idempotent no-op; response parity avoids account enumeration.
+            await store.create_active_account(
+                normalized_email,
+                normalized_name,
+                password_hash,
+                _capability_hash("verification", token),
+                now,
+                expires_at,
+                engine=self._engine,
+            )
+            return ACCOUNT_CREATED_RESPONSE
         account_id = await store.create_pending_account(
             normalized_email,
             normalized_name,
@@ -564,8 +585,8 @@ class LocalAuthService:
         return GENERIC_EMAIL_REQUEST_RESPONSE
 
     async def resend_verification(self, *, email: str, source_key: str, request_id: uuid.UUID) -> str:
-        if not self.settings.signup_enabled:
-            raise LocalAuthDisabledError("local signup is disabled")
+        if not self.settings.signup_enabled or self._mailer is None:
+            raise LocalAuthDisabledError("email verification delivery is disabled")
         normalized_email = normalize_email(email)
         now = self._now()
         await self._acquire(self._keys("verification-resend", normalized_email, source_key), now)
@@ -764,9 +785,7 @@ class LocalAuthService:
 
     def require_exact_origin(self, origin: str | None) -> None:
         """Require the exact configured ICUHUB Origin on hosted browser POSTs."""
-        base = self.settings.public_base_url
-        if not base:
-            raise LocalAuthConfigurationError("ICUHUB public base URL is required for browser Origin checks")
+        base = self.settings.browser_base_url
         parsed = urlsplit(base)
         expected = f"{parsed.scheme}://{parsed.netloc}"
         if origin is None or not hmac.compare_digest(origin, expected):

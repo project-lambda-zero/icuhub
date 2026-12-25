@@ -1335,6 +1335,7 @@ def test_json_local_account_authorization_consent_origin_and_final_callback(
         "local_auth": True,
         "signup": True,
         "recovery": True,
+        "email_delivery": False,
         "enterprise_sso_url": None,
     }
     request_id = required["request_id"]
@@ -1596,8 +1597,12 @@ def test_returning_enterprise_identity_can_bootstrap_then_fully_reauthorize(
             "oidc_browser_client_id": "enterprise-browser",
             "oidc_browser_client_secret_file": secret_file,
             "oidc_browser_redirect_uri": "https://hub.example.test/auth/oidc/callback",
+            "public_base_url": HUB_ISSUER,
+            "aila_origin": AILA_ORIGIN,
         }
     )
+    monkeypatch.setattr(browser_api, "get_settings", lambda: browser_settings)
+    monkeypatch.setattr(consumer_api, "get_settings", lambda: browser_settings)
     enterprise = EnterpriseOidcBrowserService(browser_settings, consumer=consumer.service)
     idp_key = JsonWebKey.generate_key("RSA", 2048, is_private=True)
     current: dict[str, str] = {}
@@ -1613,7 +1618,9 @@ def test_returning_enterprise_identity_can_bootstrap_then_fully_reauthorize(
     subject = "returning-enterprise-user"
     assert asyncio.run(end_user_by_identity(ISSUER, subject)) is None
 
-    def authorize(scope: str, mode: str | None, selected: uuid.UUID | None = None) -> dict[str, Any]:
+    def authorize(
+        scope: str, mode: str | None, selected: uuid.UUID | None = None, *, negotiated: bool = False
+    ) -> dict[str, Any]:
         verifier = secrets.token_urlsafe(48)
         arguments = {
             "client_id": CLIENT_ID,
@@ -1650,30 +1657,46 @@ def test_returning_enterprise_identity_can_bootstrap_then_fully_reauthorize(
         )
         assert request_id == started.request_id
         cookie = f"__Host-icuhub_enterprise={browser_token}"
-        status, _, body = consumer.call("GET", f"/oauth/authorize?request_id={request_id}", {"Cookie": cookie})
+        status, _, body = consumer.call(
+            "GET",
+            f"/oauth/authorize?request_id={request_id}",
+            {"Cookie": cookie, **({"Accept": "application/json"} if negotiated else {})},
+        )
         assert status == 200, body
-        request_match = re.search(rb'name="request_id" value="([^"]+)"', body)
-        consent_match = re.search(rb'name="consent_token" value="([^"]+)"', body)
-        assert request_match and consent_match
-        submitted: dict[str, Any] = {
-            "request_id": request_match.group(1).decode(),
-            "consent_token": consent_match.group(1).decode(),
-            "consent": "approve",
-        }
+        submitted: dict[str, Any]
+        if negotiated:
+            consent = _json(body)
+            assert consent["status"] == "consent_required"
+            assert consent["csrf_token"] is None
+            submitted = {
+                "request_id": consent["request_id"],
+                "consent_token": consent["consent_token"],
+                "consent": "approve",
+            }
+        else:
+            request_match = re.search(rb'name="request_id" value="([^"]+)"', body)
+            consent_match = re.search(rb'name="consent_token" value="([^"]+)"', body)
+            assert request_match and consent_match
+            submitted = {
+                "request_id": request_match.group(1).decode(),
+                "consent_token": consent_match.group(1).decode(),
+                "consent": "approve",
+            }
         if selected is not None:
-            submitted["connection_id"] = str(selected)
+            submitted["connection_id"] = [str(selected)] if negotiated else str(selected)
         status, headers, body = consumer.call(
             "POST",
             "/oauth/authorize",
             {
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Origin": HUB_ISSUER,
+                "Content-Type": "application/json" if negotiated else "application/x-www-form-urlencoded",
+                "Origin": AILA_ORIGIN if negotiated else HUB_ISSUER,
                 "Cookie": cookie,
+                **({"Accept": "application/json"} if negotiated else {}),
             },
-            _form(submitted),
+            json.dumps(submitted).encode() if negotiated else _form(submitted),
         )
-        assert status == 302, body
-        location = headers["location"]
+        assert status == (200 if negotiated else 302), body
+        location = _json(body)["redirect_uri"] if negotiated else headers["location"]
         assert parse_qs(urlsplit(location).query)["state"] == [arguments["state"]]
         status, _, body = _exchange(consumer, _code(location), verifier)
         assert status == 200, body
@@ -1698,7 +1721,7 @@ def test_returning_enterprise_identity_can_bootstrap_then_fully_reauthorize(
         """,
         {"id": connection_id, "tenant_id": row.tenant_id, "user_id": row.id},
     )
-    full = authorize("connections:read actions:execute", None, connection_id)
+    full = authorize("connections:read actions:execute", None, connection_id, negotiated=True)
     assert full["sub"] == str(row.id)
     assert full["tenant_id"] == str(row.tenant_id)
     assert full["connection_ids"] == [str(connection_id)]

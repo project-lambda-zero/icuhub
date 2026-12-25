@@ -23,6 +23,7 @@ from icuhub.kit.types import SecretRef
 __all__ = ["ENV_PREFIX", "Settings", "get_settings"]
 
 ENV_PREFIX = "ICUHUB_"
+_DEFAULT_BROWSER_ORIGIN = "http://127.0.0.1:8000"
 
 _SECRET_REF_FIELDS = frozenset(
     {
@@ -79,8 +80,8 @@ class Settings(BaseModel):
     oidc_browser_scopes: tuple[str, ...] = ("openid", "profile", "email")
     oidc_browser_timeout_seconds: float = Field(default=5.0, ge=1.0, le=30.0)
 
-    local_auth_enabled: bool = False
-    signup_enabled: bool = False
+    local_auth_enabled: bool = True
+    signup_enabled: bool = True
     recovery_enabled: bool = False
     local_auth_password_min_length: int = Field(default=15, ge=15, le=128)
     local_auth_password_max_length: int = Field(default=1024, ge=15, le=4096)
@@ -118,9 +119,23 @@ class Settings(BaseModel):
     smtp_username_ref: SecretRef | None = None
     smtp_password_ref: SecretRef | None = None
 
+    @property
+    def smtp_delivery_configured(self) -> bool:
+        return all((self.smtp_host, self.smtp_port, self.smtp_from))
+
+    @property
+    def browser_base_url(self) -> str:
+        """Use an explicitly configured public browser origin, or safe loopback by default."""
+        if self.public_base_url or self.consumer_oauth_issuer:
+            return self.public_base_url or self.consumer_oauth_issuer or _DEFAULT_BROWSER_ORIGIN
+        if self.oidc_browser_redirect_uri:
+            redirect = urlsplit(self.oidc_browser_redirect_uri)
+            return f"{redirect.scheme}://{redirect.netloc}"
+        return _DEFAULT_BROWSER_ORIGIN
+
     @model_validator(mode="after")
     def _complete_selected_local_configuration(self) -> Settings:
-        base = self.public_base_url or self.consumer_oauth_issuer or self.oidc_browser_redirect_uri
+        base = self.browser_base_url
         browser_flow = (
             self.local_auth_enabled
             or self.signup_enabled
@@ -183,15 +198,18 @@ class Settings(BaseModel):
         if (self.smtp_username_ref is None) != (self.smtp_password_ref is None):
             raise ValueError("SMTP username and password references must be configured together")
         if self.local_auth_enabled or self.signup_enabled or self.recovery_enabled:
-            smtp_incomplete = (self.signup_enabled or self.recovery_enabled) and not all(
-                (self.smtp_host, self.smtp_port, self.smtp_from)
-            )
-            if smtp_incomplete or not self.public_base_url:
-                raise ValueError(
-                    "local modes require an HTTPS ICUHUB public base URL or loopback HTTP origin; "
-                    "signup and recovery also require deployment SMTP"
-                )
-            parsed = urlsplit(self.public_base_url)
+            smtp_values = (self.smtp_host, self.smtp_port, self.smtp_from)
+            if any(value is not None for value in smtp_values) and not self.smtp_delivery_configured:
+                raise ValueError("deployment SMTP host, port, and sender must be configured together")
+            if self.recovery_enabled and not self.smtp_delivery_configured:
+                raise ValueError("password recovery requires deployment SMTP")
+            if (
+                self.smtp_delivery_configured
+                and (self.signup_enabled or self.recovery_enabled)
+                and not self.public_base_url
+            ):
+                raise ValueError("email verification and recovery require an explicit ICUHUB public base URL")
+            parsed = urlsplit(base)
             if (
                 parsed.scheme not in {"https", "http"}
                 or (parsed.scheme == "http" and not is_loopback_host(parsed.hostname or ""))

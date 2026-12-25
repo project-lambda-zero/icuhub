@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 from fastapi import FastAPI
 
+import icuhub.api.app as app_module
 import icuhub.api.browser as browser
 from icuhub.api.browser import get_local_auth_service, register_browser_routes
 from icuhub.api.consumer_auth import get_consumer_oauth_service
@@ -22,6 +23,7 @@ from icuhub.core.local_auth import (
     GENERIC_EMAIL_REQUEST_RESPONSE,
     IssuedBrowserSession,
     LocalAuthDisabledError,
+    LocalAuthService,
     LocalBrowserSession,
     LocalCsrfError,
     LocalPrincipal,
@@ -32,6 +34,7 @@ PUBLIC_ORIGIN = "https://hub.example.test"
 AILA_ORIGIN = "https://aila.example.test"
 LOCAL_PUBLIC_ORIGIN = "http://localhost:8000"
 LOCAL_AILA_ORIGIN = "http://localhost:3000"
+SMTP = {"smtp_host": "smtp.example.test", "smtp_port": 2525, "smtp_from": "icuhub@example.test"}
 REQUEST_ID = uuid.uuid4()
 PRINCIPAL = LocalPrincipal(
     account_id=uuid.uuid4(),
@@ -53,6 +56,11 @@ class FakeConsumer:
         return ConsumerAuthorizationStart(request_id, "AILA", datetime.now(UTC) + timedelta(minutes=5))
 
 
+class NeverBreached:
+    async def is_breached(self, password: str) -> bool:
+        return False
+
+
 class FakeLocal:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -67,6 +75,10 @@ class FakeLocal:
     def require_exact_origin(self, origin: str | None) -> None:
         if origin != PUBLIC_ORIGIN:
             raise LocalCsrfError("invalid origin")
+
+    @property
+    def email_delivery_enabled(self) -> bool:
+        return self.settings.smtp_delivery_configured
 
     def require_aila_origin(self, origin: str | None) -> None:
         if origin != self.settings.aila_origin:
@@ -85,7 +97,7 @@ class FakeLocal:
         return GENERIC_EMAIL_REQUEST_RESPONSE
 
     async def resend_verification(self, **values: Any) -> str:
-        if not self.settings.signup_enabled:
+        if not self.settings.signup_enabled or not self.email_delivery_enabled:
             raise LocalAuthDisabledError("disabled")
         self.resent.append(values)
         return GENERIC_EMAIL_REQUEST_RESPONSE
@@ -179,6 +191,20 @@ def _form_csrf(body: bytes) -> str:
     match = re.search(rb'name="form_csrf" value="([^"]+)"', body)
     assert match
     return match.group(1).decode()
+
+
+def test_api_listener_is_loopback_by_default_and_public_only_when_explicit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(app_module.uvicorn, "run", lambda _app, **kwargs: calls.append(kwargs))
+
+    assert app_module.main([]) == 0
+    assert app_module.main(["--host", "0.0.0.0", "--port", "8080"]) == 0
+
+    assert calls[0]["host"] == "127.0.0.1"
+    assert calls[1]["host"] == "0.0.0.0"
+    assert calls[1]["port"] == 8080
 
 
 def test_login_uses_opaque_request_and_post_prg(monkeypatch: pytest.MonkeyPatch, asgi: Any) -> None:
@@ -300,7 +326,7 @@ def test_http_localhost_hosted_and_json_account_cookies_are_lax_without_secure(
 def test_signup_passes_request_id_to_resumable_email_without_secret_urls(
     monkeypatch: pytest.MonkeyPatch, asgi: Any
 ) -> None:
-    call, local, _ = _app(monkeypatch, asgi, signup_enabled=True)
+    call, local, _ = _app(monkeypatch, asgi, signup_enabled=True, **SMTP)
     status, _, body = call("GET", f"/auth/signup?request_id={REQUEST_ID}")
     csrf = _form_csrf(body)
     password = "a sufficiently long password"
@@ -320,6 +346,105 @@ def test_signup_passes_request_id_to_resumable_email_without_secret_urls(
     assert parse_qs(urlsplit(location).query)["notice"] == ["verification"]
     assert password not in location and PRINCIPAL.email not in location
     assert local.signups[0]["request_id"] == REQUEST_ID
+
+
+def test_no_smtp_signup_returns_account_created_and_disables_resend(
+    monkeypatch: pytest.MonkeyPatch, asgi: Any
+) -> None:
+    call, local, _ = _app(monkeypatch, asgi, aila_origin=AILA_ORIGIN, signup_enabled=True)
+    status, _, body = call("GET", f"/auth/login?request_id={REQUEST_ID}")
+    assert status == 200
+    assert b"Create an ICUHUB account" in body
+    assert b"Resend verification email" not in body
+    assert call("GET", f"/auth/resend?request_id={REQUEST_ID}")[0] == 400
+
+    status, _, body = call("GET", f"/auth/signup?request_id={REQUEST_ID}")
+    csrf = _form_csrf(body)
+    status, headers, _ = _post(
+        call,
+        "/auth/signup",
+        {
+            "request_id": str(REQUEST_ID),
+            "email": PRINCIPAL.email,
+            "display_name": PRINCIPAL.display_name,
+            "password": "a sufficiently long password",
+            "form_csrf": csrf,
+        },
+    )
+    assert status == 303
+    assert parse_qs(urlsplit(headers["location"]).query)["notice"] == ["account_created"]
+    status, _, body = call("GET", headers["location"])
+    assert status == 200
+    assert b"Account ready. Sign in to continue." in body
+
+    _, _, body = call("GET", f"/auth/login?request_id={REQUEST_ID}", {"Accept": "application/json"})
+    json_csrf = _payload(body)["form_csrf"]
+    status, _, body = _post_json(
+        call,
+        "/auth/signup",
+        {
+            "request_id": str(REQUEST_ID),
+            "email": PRINCIPAL.email,
+            "display_name": PRINCIPAL.display_name,
+            "password": "a sufficiently long password",
+            "form_csrf": json_csrf,
+        },
+    )
+    assert status == 200
+    assert _payload(body) == {"status": "account_created", "request_id": str(REQUEST_ID)}
+    status, _, body = _post_json(
+        call,
+        "/auth/resend",
+        {"request_id": str(REQUEST_ID), "email": PRINCIPAL.email, "form_csrf": json_csrf},
+    )
+    assert status == 403
+    assert local.resent == []
+
+
+def test_no_smtp_signup_api_returns_same_response_for_new_and_duplicate_email(
+    monkeypatch: pytest.MonkeyPatch, asgi: Any, clean_database: None
+) -> None:
+    settings = Settings(
+        public_base_url=PUBLIC_ORIGIN,
+        aila_origin=AILA_ORIGIN,
+        local_auth_enabled=True,
+        signup_enabled=True,
+        recovery_enabled=False,
+        smtp_host=None,
+        smtp_port=None,
+        smtp_from=None,
+        local_auth_throttle_limit=20,
+    )
+    local = LocalAuthService(settings, mailer=None, breach_checker=NeverBreached())
+    consumers = FakeConsumer()
+    app = FastAPI()
+    app.dependency_overrides[get_local_auth_service] = lambda: local
+    app.dependency_overrides[get_consumer_oauth_service] = lambda: consumers
+    monkeypatch.setattr(browser, "get_settings", lambda: settings)
+    register_browser_routes(app)
+    call = asgi(app)
+
+    status, _, body = call("GET", f"/auth/login?request_id={REQUEST_ID}", {"Accept": "application/json"})
+    assert status == 200
+    signup = {
+        "request_id": str(REQUEST_ID),
+        "email": PRINCIPAL.email,
+        "display_name": PRINCIPAL.display_name,
+        "password": "original sufficiently long password",
+        "form_csrf": _payload(body)["form_csrf"],
+    }
+    new_status, _, new_body = _post_json(call, "/auth/signup", signup)
+    duplicate = {
+        **signup,
+        "email": PRINCIPAL.email.upper(),
+        "display_name": "Replacement User",
+        "password": "submitted duplicate password",
+    }
+    duplicate_status, _, duplicate_body = _post_json(call, "/auth/signup", duplicate)
+
+    assert new_status == duplicate_status == 200
+    assert new_body == duplicate_body
+    assert _payload(new_body) == {"status": "account_created", "request_id": str(REQUEST_ID)}
 
 
 def test_email_capability_is_fragment_only_and_consumed_by_post(
@@ -412,6 +537,7 @@ def test_json_login_form_capabilities_csrf_origin_and_session(monkeypatch: pytes
         "local_auth": True,
         "signup": True,
         "recovery": True,
+        "email_delivery": False,
         "enterprise_sso_url": None,
     }
     csrf = form["form_csrf"]
@@ -487,9 +613,14 @@ def test_json_capabilities_use_absolute_configured_enterprise_sso_url(
         "GET", f"/auth/login?request_id={REQUEST_ID}", {"Accept": "application/json"}
     )
     assert status == 200
-    assert _payload(body)["capabilities"]["enterprise_sso_url"] == (
-        f"{PUBLIC_ORIGIN}/auth/oidc/start?request_id={REQUEST_ID}"
-    )
+    capabilities = _payload(body)["capabilities"]
+    assert capabilities == {
+        "local_auth": True,
+        "signup": True,
+        "recovery": False,
+        "email_delivery": False,
+        "enterprise_sso_url": f"{PUBLIC_ORIGIN}/auth/oidc/start?request_id={REQUEST_ID}",
+    }
 
 
 def test_json_signup_resend_and_recovery_share_login_form_csrf(
@@ -501,6 +632,7 @@ def test_json_signup_resend_and_recovery_share_login_form_csrf(
         aila_origin=AILA_ORIGIN,
         signup_enabled=True,
         recovery_enabled=True,
+        **SMTP,
     )
     _, _, body = call("GET", f"/auth/login?request_id={REQUEST_ID}", {"Accept": "application/json"})
     csrf = _payload(body)["form_csrf"]

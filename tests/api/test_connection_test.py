@@ -118,6 +118,75 @@ _FOD_HEALTH_ROUTES = {
 }
 
 
+def test_jira_dc_loopback_test_and_save_uses_bearer_pat_and_persists_health(
+    asgi: Any, runtime_api_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = _use_real_connector(
+        runtime_api_env,
+        monkeypatch,
+        "jira_dc",
+        {("GET", "/rest/api/2/myself"): {"status": 200, "json": {"accountId": "jira-local-service"}}},
+    )
+    call = asgi(runtime_api_env["app"])
+    body = {
+        "kind": "jira_dc",
+        "slug": "test-and-save-jira-dc-loopback",
+        "display_name": "Local Jira Data Center",
+        "config": {"base_url": "http://127.0.0.1:9", "allow_plain_http_loopback": True},
+        "secrets": {"personal_access_token": "synthetic-jira-pat"},
+    }
+
+    status, response = _post_test(call, runtime_api_env["user_token"], body)
+
+    assert status == 200, response
+    result = json.loads(response)
+    assert result["status"] == "healthy"
+    assert result["saved"] is True
+    assert result["health"]["status"] == "healthy"
+    connections, credentials = asyncio.run(_stored_rows())
+    assert len(connections) == len(credentials) == 1
+    connection = connections[0]
+    assert connection.last_health_json is not None
+    assert connection.last_health_json["status"] == "healthy"
+    assert connection.config_json["base_url"] == "http://127.0.0.1:9"
+    assert connection.config_json["allow_plain_http_loopback"] is True
+    assert connection.config_json["personal_access_token"] == {"ref": f"cred:{credentials[0].id}"}
+    assert credentials[0].field_name == "personal_access_token"
+    assert [(request.method, request.url.path) for request in transport.requests] == [("GET", "/rest/api/2/myself")]
+    assert transport.requests[0].headers["authorization"] == "Bearer synthetic-jira-pat"
+    assert "synthetic-jira-pat" not in response.decode()
+
+
+@pytest.mark.parametrize("allow_plain_http_loopback", [False, None], ids=["false", "absent"])
+def test_jira_dc_loopback_opt_in_rejects_before_vendor_request(
+    asgi: Any,
+    runtime_api_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    allow_plain_http_loopback: bool | None,
+) -> None:
+    transport = _use_real_connector(runtime_api_env, monkeypatch, "jira_dc", {})
+    call = asgi(runtime_api_env["app"])
+    config: dict[str, Any] = {"base_url": "http://127.0.0.1:9"}
+    if allow_plain_http_loopback is not None:
+        config["allow_plain_http_loopback"] = allow_plain_http_loopback
+    body = {
+        "kind": "jira_dc",
+        "slug": f"test-and-save-jira-dc-rejected-{allow_plain_http_loopback}",
+        "display_name": "Rejected local Jira Data Center",
+        "config": config,
+        "secrets": {"personal_access_token": "synthetic-jira-pat"},
+    }
+
+    status, response = _post_test(call, runtime_api_env["user_token"], body)
+
+    assert status == 422, response
+    problem = json.loads(response)
+    assert problem["type"] == "https://icuhub/errors/invalid-config"
+    assert transport.requests == []
+    assert asyncio.run(_stored_rows()) == ([], [])
+    assert "synthetic-jira-pat" not in response.decode()
+
+
 @pytest.mark.parametrize(
     ("kind", "expected_status", "body", "routes"),
     [
