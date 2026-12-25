@@ -613,7 +613,6 @@
         "type": "string"
       },
       "base_url": {
-        "default": "https://gitlab.com/api/v4",
         "maxLength": 2048,
         "minLength": 1,
         "title": "Base Url",
@@ -801,6 +800,9 @@
         "type": "boolean"
       }
     },
+    "required": [
+      "base_url"
+    ],
     "title": "SelfManagedGitLabConfig",
     "type": "object"
   },

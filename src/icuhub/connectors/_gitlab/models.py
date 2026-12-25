@@ -126,6 +126,8 @@ class GitLabConfig(ConnectorConfig):
 class SelfManagedGitLabConfig(GitLabConfig):
     """GitLab Self-Managed or Dedicated configuration with an explicit API root."""
 
+    base_url: str = Field(min_length=1, max_length=2048)
+
     @model_validator(mode="before")
     @classmethod
     def _require_base_url(cls, data: Any) -> Any:

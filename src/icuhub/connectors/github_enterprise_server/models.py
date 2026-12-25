@@ -14,6 +14,8 @@ __all__ = ["GitHubEnterpriseServerConfig"]
 class GitHubEnterpriseServerConfig(GitHubConfig):
     """GHES configuration; requires a configured self-hosted host with the /api/v3 REST root."""
 
+    base_url: str
+
     @model_validator(mode="after")
     def _require_ghes_root(self) -> GitHubEnterpriseServerConfig:
         parts = urlsplit(self.base_url)

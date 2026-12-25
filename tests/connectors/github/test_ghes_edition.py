@@ -99,6 +99,15 @@ def test_config_accepts_self_hosted_api_v3_root() -> None:
     assert config.base_url == BASE
 
 
+def test_config_requires_explicit_base_url() -> None:
+    with pytest.raises(ValueError, match="base_url"):
+        GitHubEnterpriseServerConfig.model_validate({"personal_access_token": {"ref": PAT_REF}})
+
+    schema = GitHubEnterpriseServerConfig.model_json_schema()
+    assert "base_url" in schema["required"]
+    assert "default" not in schema["properties"]["base_url"]
+
+
 def test_config_rejects_github_com_host() -> None:
     with pytest.raises(ValueError, match="self-hosted"):
         GitHubEnterpriseServerConfig.model_validate(
