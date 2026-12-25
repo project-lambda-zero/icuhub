@@ -8,7 +8,7 @@ from typing import Any
 from icuhub.api.app import create_app
 from icuhub.connectors import CONNECTORS
 from icuhub.core.connections import secret_fields
-from icuhub.kit.manifest import build_manifest
+from icuhub.kit.manifest import build_manifest, manifest_path
 
 
 def test_catalog_is_anonymously_readable(asgi: Any) -> None:
@@ -62,6 +62,20 @@ def test_public_fod_manifest_preserves_client_credential_requirements(asgi: Any)
     assert secret_ref["required"] == ["ref"]
     assert secret_ref["properties"]["ref"]["writeOnly"] is True
     assert "default" not in properties["client_secret"]
+
+
+def test_self_hosted_manifests_require_explicit_base_url(asgi: Any) -> None:
+    call = asgi(create_app())
+
+    for kind in ("github_enterprise_server", "gitlab_self_managed"):
+        status, _, body = call("GET", f"/v1/connectors/{kind}/manifest")
+        assert status == 200, body
+        generated_schema = json.loads(body)["config_schema"]
+        committed = json.loads(manifest_path(CONNECTORS[kind]).read_text(encoding="utf-8"))
+        schema = committed["config_schema"]
+        assert schema == generated_schema
+        assert "base_url" in schema["required"]
+        assert "default" not in schema["properties"]["base_url"]
 
 
 def test_public_catalog_requires_no_credentials(asgi: Any) -> None:

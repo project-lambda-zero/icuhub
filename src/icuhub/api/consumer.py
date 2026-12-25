@@ -211,7 +211,8 @@ def _render_consent(consent: ConsumerConsent, *, csrf_token: str | None = None) 
             "No personal connection exists yet. You may approve this bootstrap request, create your first connection, "
             "and then explicitly authorize it."
             if bootstrap
-            else "No active personal connections are available. Create one before approving."
+            else "No personal connection exists yet. Approving grants no existing connection access and enables "
+            "first-connection creation. Authorize the new connection explicitly after creating it."
         )
         connections.append(f"<p>{message}</p>")
     content = _consent_template().substitute(
@@ -221,7 +222,6 @@ def _render_consent(consent: ConsumerConsent, *, csrf_token: str | None = None) 
         hidden_fields="\n".join(hidden),
         connection_fields="\n".join(connections),
         expires_at=html.escape(consent.expires_at.isoformat()),
-        approve_disabled="" if bootstrap or consent.connections else "disabled",
         selection_help=(
             "Optionally select existing personal connections. Bootstrap permits an empty selection; "
             "a later full authorization is required before execution."

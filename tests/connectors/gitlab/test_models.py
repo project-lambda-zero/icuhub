@@ -61,6 +61,10 @@ def test_self_managed_requires_explicit_base_url() -> None:
     with pytest.raises(ValidationError):
         SelfManagedGitLabConfig(access_token=_token())  # type: ignore[call-arg]
 
+    schema = SelfManagedGitLabConfig.model_json_schema()
+    assert "base_url" in schema["required"]
+    assert "default" not in schema["properties"]["base_url"]
+
 
 @pytest.mark.parametrize(
     "base_url",

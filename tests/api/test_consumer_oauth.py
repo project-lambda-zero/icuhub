@@ -395,7 +395,7 @@ def test_authorization_requires_state_nonce_pkce_and_exact_redirect(consumer: Co
 
 def test_consent_exchange_metadata_and_explicit_connections(consumer: ConsumerFixture) -> None:
     query, html = _begin(consumer)
-    assert "Approve selected connections" in html
+    assert "Approve authorization" in html
     assert '<form method="post" action="/oauth/authorize">' in html
     assert "Connections created later are not included" in html
     location = _approve(consumer, query, consumer.connection_ids[0])
@@ -1072,13 +1072,36 @@ def test_bootstrap_permits_zero_connections_without_execution_scope(consumer: Co
         assert _json(body)["error"] == "invalid_scope"
 
 
-def test_full_mode_and_database_reject_empty_connection_selection(consumer: ConsumerFixture) -> None:
-    query, _ = _begin(consumer, scope="offline_access connections:read connections:manage")
+def test_full_mode_and_database_accept_empty_connection_selection(consumer: ConsumerFixture) -> None:
+    _owner_execute(
+        consumer.owner_database_url,
+        "DELETE FROM connection WHERE tenant_id = :tenant_id AND owner_user_id = :user_id",
+        {"tenant_id": consumer.tenant_id, "user_id": consumer.user_id},
+    )
+    full_scopes = "offline_access connections:read connections:manage operations:execute actions:execute"
+    query, html = _begin(consumer, scope=full_scopes)
+    assert "Approving grants no existing connection access and enables first-connection creation" in html
+    assert 'value="approve">Approve authorization</button>' in html
     submitted = _consent_values(query)
     submitted["consent"] = "approve"
-    status, _, body = _post_form(consumer.call, "/oauth/authorize", submitted)
-    assert status == 400
-    assert _json(body)["error"] == "invalid_request"
+    status, headers, body = _post_form(consumer.call, "/oauth/authorize", submitted)
+    assert status == 302, body
+    location = headers["location"]
+    assert parse_qs(urlsplit(location).query)["state"] == [query["state"]]
+    status, _, body = _exchange(consumer, _code(location), query["code_verifier"])
+    assert status == 200, body
+    payload = _json(body)
+    assert payload["connection_ids"] == []
+    assert set(payload["scope"].split()) == set(full_scopes.split())
+    assert _owner_rows(consumer.owner_database_url, "SELECT * FROM consumer_grant_connection") == []
+    status, _, body = _post_form(
+        consumer.call,
+        "/v1/consumer/token",
+        {"grant_id": payload["grant_id"], "audience": "icuhub-api", "scope": "connections:manage"},
+        auth=_basic(),
+    )
+    assert status == 200, body
+    assert _json(body)["connection_ids"] == []
 
     query, _ = _begin(consumer)
     rows = _owner_rows(
@@ -1095,7 +1118,7 @@ def test_full_mode_and_database_reject_empty_connection_selection(consumer: Cons
             "grant_id": uuid.uuid4(),
         },
     )
-    assert rows == []
+    assert rows == [{"icuhub_consumer_authorization_approve": REDIRECT_URI}]
 
 
 def test_bootstrap_requires_named_mode_and_exact_scope_set(consumer: ConsumerFixture) -> None:

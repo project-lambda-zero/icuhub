@@ -572,8 +572,6 @@ class ConsumerOAuthService:
 
         if len(connection_ids) > 50 or len(set(connection_ids)) != len(connection_ids):
             raise _invalid_request("connection selection must contain unique personal connections")
-        if not connection_ids and row.authorization_mode != "bootstrap":
-            raise _invalid_request("at least one personal connection must be selected in full mode")
         if row.authorization_mode == "bootstrap" and not (
             len(row.scopes) == 3 and set(row.scopes) == BOOTSTRAP_SCOPES
         ):

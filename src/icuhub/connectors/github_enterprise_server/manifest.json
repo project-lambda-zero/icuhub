@@ -907,7 +907,6 @@
         "writeOnly": true
       },
       "base_url": {
-        "default": "https://api.github.com",
         "title": "Base Url",
         "type": "string"
       },
@@ -1064,6 +1063,9 @@
         "type": "boolean"
       }
     },
+    "required": [
+      "base_url"
+    ],
     "title": "GitHubEnterpriseServerConfig",
     "type": "object"
   },
