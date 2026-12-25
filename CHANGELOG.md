@@ -8,6 +8,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `POST /v1/connections/test` runs the connector's real health check with the ordinary connection-creation payload, creates and attaches credentials automatically, and saves only healthy or degraded results. Failing, unevaluated, and exceptional tests roll back so corrected retries do not leave duplicate connections or credentials. The caller's exact connection scope is preserved, and consumer health checks accept either manage or read permission.
+
 - Personal OIDC identities with first-login bootstrap, immutable per-user connection ownership, connection-and-field-bound AAD v2 credentials, active-user row-level security, emergency administration without credential decryption, and full connector manifest endpoints.
 - Expand/backfill/contract migrations for explicit legacy owner mapping, credential rewrap, and fail-closed quarantine of unmapped or ambiguous personal execution state.
 - Exact AILA-origin CORS and no-store response protections for browser-facing connection administration.

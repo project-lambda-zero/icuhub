@@ -315,7 +315,10 @@ class ConnectorRuntime:
         return result
 
     async def check_connection(self, session: AsyncSession, caller: Caller, connection_id: uuid.UUID) -> HealthReport:
-        require_scope(caller, "connections:read")
+        if caller.kind == "consumer" and not (
+            caller.has_scope("connections:read") or caller.has_scope("connections:manage")
+        ):
+            raise PermissionDenied("consumer grant requires connections:read or connections:manage")
         connection = await self._connection(session, caller, connection_id)
         connector = await self.open(session, caller, connection_id)
         report = await connector.check()
