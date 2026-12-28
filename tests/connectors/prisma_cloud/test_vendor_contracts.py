@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -226,7 +226,8 @@ def test_unfiltered_get_resource_is_rejected_before_vendor_query() -> None:
 
 def test_snooze_uses_dismissal_end_time_and_reads_back_expiry() -> None:
     alert = load_fixture("cspm_alert.json")
-    expiry = datetime(2026, 12, 1, tzinfo=UTC)
+    now = datetime.now(UTC)
+    expiry = now + timedelta(days=1)
     expiry_ms = int(expiry.timestamp() * 1000)
     snoozed = {**alert, "status": "snoozed", "dismissalUntilTs": expiry_ms}
     states = iter((alert, alert, snoozed))
@@ -245,6 +246,7 @@ def test_snooze_uses_dismissal_end_time_and_reads_back_expiry() -> None:
             ("POST", "/alert/dismiss"): dismiss,
         }
     )
+    connector.ctx.clock = lambda: now
     plan = asyncio.run(
         connector.plan_snooze_alert(
             SnoozeAlertInput(
@@ -269,13 +271,15 @@ def test_snooze_uses_dismissal_end_time_and_reads_back_expiry() -> None:
 
 
 def test_snooze_beyond_configured_window_is_rejected() -> None:
+    now = datetime.now(UTC)
     connector = cspm_connector({})
+    connector.ctx.clock = lambda: now
     with pytest.raises(ConfigError, match="30-day window"):
         asyncio.run(
             connector.plan_snooze_alert(
                 SnoozeAlertInput(
                     alert_id="alert-100",
-                    dismiss_until=datetime(2027, 2, 1, tzinfo=UTC),
+                    dismiss_until=now + timedelta(days=31),
                     note="too long",
                 )
             )
