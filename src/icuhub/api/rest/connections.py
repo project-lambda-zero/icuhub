@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from dataclasses import replace
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Response
@@ -36,6 +37,7 @@ from icuhub.core.connections import (
 )
 from icuhub.core.services import Services
 from icuhub.kit.source import SOURCE_ARCHIVE_MEDIA_TYPE, SourceArchiveRequest
+from icuhub.kit.types import HealthReport
 from icuhub.storage.models import Connection
 
 __all__ = ["router"]
@@ -96,6 +98,13 @@ class ConnectionOut(BaseModel):
         )
 
 
+class ConnectionTestOut(BaseModel):
+    status: Literal["healthy", "degraded", "failing", "not_evaluated"]
+    saved: bool
+    connection: ConnectionOut | None
+    health: HealthReport
+
+
 def _kind_class(registry: ConnectorRegistry, kind: str) -> type:
     cls = registry.get(kind)
     if cls is None:
@@ -134,6 +143,45 @@ async def create(
         allowed_operations=body.allowed_operations,
     )
     return ConnectionOut.of(row)
+
+
+@router.post("/test")
+async def test_connection(
+    body: ConnectionCreate,
+    caller: Caller = Depends(require_scopes("connections:manage")),
+    session: AsyncSession = TenantSession,
+    services: Services = ServicesDep,
+) -> ConnectionTestOut:
+    try:
+        row = await create_connection(
+            session,
+            caller,
+            kind=body.kind,
+            slug=body.slug,
+            display_name=body.display_name,
+            config=body.config,
+            secrets=body.secrets,
+            registry=connector_registry(),
+            broker=services.broker,
+            credential_ids=body.credential_ids,
+            secret_names=body.secret_names,
+            egress_class=body.egress_class,
+            allowed_operations=body.allowed_operations,
+        )
+        health_caller = replace(caller, connection_ids=(row.id,)) if caller.kind == "consumer" else caller
+        report = await services.runtime.check_connection(session, health_caller, row.id)
+    except Exception:
+        await session.rollback()
+        raise
+    if report.status not in {"healthy", "degraded"}:
+        await session.rollback()
+        return ConnectionTestOut(status=report.status, saved=False, connection=None, health=report)
+    return ConnectionTestOut(
+        status=report.status,
+        saved=True,
+        connection=ConnectionOut.of(row),
+        health=report,
+    )
 
 
 @router.get("/{connection_id}")

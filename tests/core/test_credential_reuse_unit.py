@@ -99,6 +99,8 @@ def test_reuse_decrypts_source_and_encrypts_a_distinct_target(
         session = _Session()
         key_path = tmp_path / "kek"
         key_path.write_bytes(os.urandom(32))
+        if os.name == "posix":
+            key_path.chmod(0o600)
         broker = CredentialBroker(FileKek(key_path))
         tenant_id = uuid.uuid4()
         owner_user_id = uuid.uuid4()
@@ -177,6 +179,8 @@ def test_create_rejects_ambiguous_or_injected_secrets_before_insert(
         session = _Session()
         key_path = tmp_path / "kek"
         key_path.write_bytes(os.urandom(32))
+        if os.name == "posix":
+            key_path.chmod(0o600)
         broker = CredentialBroker(FileKek(key_path))
         caller = Caller(
             id="unit-owner",

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import uuid
 from pathlib import Path
 
 import pytest
@@ -15,7 +14,6 @@ from icuhub.connectors._jira.models import JiraCloudConfig
 from icuhub.connectors.gitlab import GitLab
 from icuhub.connectors.gitlab_self_managed import GitLabSelfManaged
 from icuhub.connectors.jira_cloud import JiraCloud
-from icuhub.core.auth_types import Caller
 from icuhub.core.connections import secret_fields
 from icuhub.kit.manifest import build_manifest
 from icuhub.kit.types import SecretRef
@@ -127,8 +125,7 @@ def test_generated_manifest_preserves_vendor_oauth(connector: type[JiraCloud | G
 
 def test_runtime_manifest_merges_without_erasing_vendor_oauth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("icuhub.api.rest.runtime.connector_registry", lambda: {"jira_cloud": JiraCloud})
-    caller = Caller(id="test", tenant_id=uuid.uuid4(), user_id=uuid.uuid4())
-    manifest = asyncio.run(connector_manifest("jira_cloud", caller))
+    manifest = asyncio.run(connector_manifest("jira_cloud"))
     assert manifest["enrollment"]["ownership"] == "personal"
     assert manifest["enrollment"]["oauth"] == {
         "supported": True,

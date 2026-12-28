@@ -29,6 +29,7 @@ __all__ = [
     "clear_throttle",
     "consume_recovery",
     "consume_verification",
+    "create_active_account",
     "create_browser_session",
     "create_pending_account",
     "disable_local_account",
@@ -177,6 +178,42 @@ async def create_pending_account(
             },
         )
         return result.scalar_one_or_none()
+
+
+async def create_active_account(
+    email: str,
+    display_name: str,
+    password_hash: str,
+    verification_hash: str,
+    now: datetime,
+    expires_at: datetime,
+    *,
+    engine: AsyncEngine | None = None,
+) -> bool:
+    """Create and verify an account and its personal ownership in one transaction."""
+    async with _session(None, engine) as current:
+        result = await current.execute(
+            text("SELECT icuhub_local_signup(:email, :name, :password, :hash, :now, :expires)"),
+            {
+                "email": email,
+                "name": display_name,
+                "password": password_hash,
+                "hash": verification_hash,
+                "now": now,
+                "expires": expires_at,
+            },
+        )
+        account_id = result.scalar_one_or_none()
+        if account_id is None:
+            return False
+        rows = await _rows(
+            current,
+            "SELECT * FROM icuhub_local_verification_consume(:hash, :now)",
+            {"hash": verification_hash, "now": now},
+        )
+        if not rows:
+            raise RuntimeError("active local signup did not bootstrap personal ownership")
+        return True
 
 
 async def resend_verification(

@@ -54,9 +54,23 @@ nonsecret connection metadata, and its own deployment client credential. It does
 The two OAuth flows below are distinct: consumer authorization delegates a user's selected ICUHUB connections to AILA;
 vendor OAuth enrolls a personal Jira or GitLab connection with that vendor.
 
-### Configure real-user OIDC and browser access
+### Configure local accounts, enterprise OIDC, and browser access
 
-Set all three inbound OIDC values on the API. ICUHUB accepts RS256 or ES256 JWTs with exact issuer and audience,
+Local password sign-in and self-service registration are enabled by default and remain available alongside enterprise
+single sign-on; their flags are independent, so configuring Keycloak or another OIDC provider does not disable either
+local control. Without SMTP, registration immediately creates a verified, usable local account and reports `account_created`.
+No verification email is claimed or simulated, verification resend is unavailable, and password recovery stays disabled.
+Configure `ICUHUB_SMTP_HOST`, `ICUHUB_SMTP_PORT`, and `ICUHUB_SMTP_FROM` together to retain pending-account, single-use
+email-token activation; recovery additionally requires `ICUHUB_RECOVERY_ENABLED=true` and real SMTP delivery. Set
+`ICUHUB_LOCAL_AUTH_ENABLED=false` or `ICUHUB_SIGNUP_ENABLED=false` only to disable that specific local capability.
+
+With no public browser URL configured, local browser Origin and cookie policy defaults to `http://127.0.0.1:8000`, and
+`python -m icuhub api` listens on `127.0.0.1`. A public deployment must explicitly configure an HTTPS public browser
+origin (and the exact AILA origin when used). The container and OpenShift commands deliberately pass `--host 0.0.0.0`;
+that is an explicit deployment listener choice, not the CLI default. Non-loopback plain-HTTP browser authentication is
+rejected.
+
+Set all three inbound OIDC values on the API when enterprise bearer authentication is used. ICUHUB accepts RS256 or ES256 JWTs with exact issuer and audience,
 `exp`, and `sub`; it fetches keys directly from the configured JWKS URL. There is no OIDC discovery lookup. Tenant,
 roles, and groups come from the mapped database user, not from token role claims. An optional `icuhub_tenant` claim
 must equal that mapped tenant.

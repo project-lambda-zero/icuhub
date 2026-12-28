@@ -90,6 +90,7 @@ _ERRORS = {
     "session": "Your browser session is invalid or expired. Sign in again.",
 }
 _NOTICES = {
+    "account_created": "Account ready. Sign in to continue.",
     "verification": "If the request is permitted, an email with next steps has been sent.",
     "recovery": "If the request is permitted, an email with next steps has been sent.",
     "verified": "Email verified. Sign in to continue.",
@@ -159,6 +160,7 @@ def local_auth_capabilities(request_id: uuid.UUID) -> dict[str, Any]:
         "local_auth": settings.local_auth_enabled,
         "signup": settings.signup_enabled,
         "recovery": settings.recovery_enabled,
+        "email_delivery": settings.smtp_delivery_configured,
         "enterprise_sso_url": enterprise_sso_url,
     }
 
@@ -179,22 +181,21 @@ class BrowserCookiePolicy:
 def browser_cookie_policy(request: Request) -> BrowserCookiePolicy:
     """Select browser-accepted attributes for hosted HTML or negotiated AILA JSON."""
     settings = get_settings()
-    base = settings.public_base_url or settings.consumer_oauth_issuer or settings.oidc_browser_redirect_uri
-    hub = urlsplit(base) if base else None
-    secure = hub is None or hub.scheme != "http"
+    base = settings.browser_base_url
+    hub = urlsplit(base)
+    secure = hub.scheme != "http"
     if not json_requested(request) or settings.aila_origin is None:
         return BrowserCookiePolicy("Lax", secure)
-    if hub is not None:
-        aila = urlsplit(settings.aila_origin)
-        same_site = aila.scheme == hub.scheme and aila.hostname == hub.hostname
-        if hub.scheme == "http":
-            if same_site and is_loopback_host(hub.hostname or ""):
-                return BrowserCookiePolicy("Lax", False)
-            raise BrowserCookieConfigurationError(
-                "cross-site HTTP AILA browser flows require HTTPS or a same-origin/same-site reverse proxy"
-            )
-        if same_site:
-            return BrowserCookiePolicy("Lax", True)
+    aila = urlsplit(settings.aila_origin)
+    same_site = aila.scheme == hub.scheme and aila.hostname == hub.hostname
+    if hub.scheme == "http":
+        if same_site and is_loopback_host(hub.hostname or ""):
+            return BrowserCookiePolicy("Lax", False)
+        raise BrowserCookieConfigurationError(
+            "cross-site HTTP AILA browser flows require HTTPS or a same-origin/same-site reverse proxy"
+        )
+    if same_site:
+        return BrowserCookiePolicy("Lax", True)
     return BrowserCookiePolicy("None", True)
 
 
@@ -214,7 +215,11 @@ def _page_template() -> Template:
 @lru_cache(maxsize=1)
 def get_local_auth_service() -> LocalAuthService:
     settings = get_settings()
-    mailer = DeploymentSmtpMailer(settings) if settings.signup_enabled or settings.recovery_enabled else None
+    mailer = (
+        DeploymentSmtpMailer(settings)
+        if settings.smtp_delivery_configured and (settings.signup_enabled or settings.recovery_enabled)
+        else None
+    )
     return LocalAuthService(settings, mailer=mailer)
 
 
@@ -527,7 +532,8 @@ async def login_page(
         links: list[tuple[str, str]] = []
         if settings.signup_enabled:
             links.append(("Create an ICUHUB account", f"/auth/signup?{urlencode({'request_id': str(request_id)})}"))
-            links.append(("Resend verification email", f"/auth/resend?{urlencode({'request_id': str(request_id)})}"))
+            if settings.smtp_delivery_configured:
+                links.append(("Resend verification email", f"/auth/resend?{urlencode({'request_id': str(request_id)})}"))
         if settings.recovery_enabled:
             links.append(("Recover password", f"/auth/recover?{urlencode({'request_id': str(request_id)})}"))
         if settings.oidc_browser_client_id is not None:
@@ -674,7 +680,7 @@ async def _email_request(
                 source_key=_source_key(request),
                 request_id=request_id,
             )
-            status = "verification_required"
+            status = "verification_required" if local.email_delivery_enabled else "account_created"
         elif operation == "resend":
             await local.resend_verification(
                 email=_required(values, "email"), source_key=_source_key(request), request_id=request_id
@@ -687,7 +693,7 @@ async def _email_request(
             status = "recovery_sent"
         if as_json:
             return _json(200, {"status": status, "request_id": str(request_id)})
-        notice = "recovery" if operation == "recovery" else "verification"
+        notice = "recovery" if operation == "recovery" else ("account_created" if status == "account_created" else "verification")
         return _redirect("/auth/login", request_id, notice=notice)
     except LocalCsrfError:
         if as_json:
@@ -724,8 +730,8 @@ async def resend_page(
     request: Request, consumers: ConsumerOAuthService = Depends(get_consumer_oauth_service)
 ) -> Response:
     try:
-        if not get_settings().signup_enabled:
-            raise BrowserFormError("signup disabled")
+        if not get_settings().signup_enabled or not get_settings().smtp_delivery_configured:
+            raise BrowserFormError("verification delivery disabled")
         values = _query(request, allowed={"request_id", "error", "notice"})
         request_id = _request_id(_required(values, "request_id"))
         await _valid_request(consumers, request_id)

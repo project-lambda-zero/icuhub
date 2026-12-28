@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from icuhub.core.local_auth import (
+    ACCOUNT_CREATED_RESPONSE,
     BROWSER_SESSION_COOKIE_NAME,
     GENERIC_EMAIL_REQUEST_RESPONSE,
     DeploymentSmtpMailer,
@@ -177,19 +178,28 @@ async def _signup_and_verify(
     return await service.verify_email(token=token)
 
 
-def test_local_modes_are_independent_and_selected_email_configuration_fails_closed() -> None:
+def test_local_modes_default_on_without_smtp_and_delivery_modes_fail_closed() -> None:
     settings = Settings()
-    assert not settings.local_auth_enabled
-    assert not settings.signup_enabled
+    assert settings.local_auth_enabled
+    assert settings.signup_enabled
     assert not settings.recovery_enabled
+    assert not settings.smtp_delivery_configured
+    assert settings.browser_base_url == "http://127.0.0.1:8000"
     assert (
         settings.consumer_oauth_start_throttle_limit,
         settings.consumer_oauth_start_throttle_window_seconds,
         settings.consumer_oauth_start_throttle_block_seconds,
         settings.consumer_oauth_cleanup_interval_seconds,
     ) == (30, 300, 300, 60)
-    with pytest.raises(ValidationError, match="deployment SMTP"):
-        Settings(signup_enabled=True)
+    with pytest.raises(ValidationError, match="recovery requires deployment SMTP"):
+        Settings(recovery_enabled=True)
+    with pytest.raises(ValidationError, match="configured together"):
+        Settings(smtp_host="smtp.example.test")
+    with pytest.raises(ValidationError, match="HTTPS ICUHUB"):
+        Settings(public_base_url="http://icuhub.example.test")
+    public = Settings(public_base_url="https://icuhub.example.test")
+    assert public.local_auth_enabled and public.signup_enabled
+    assert public.browser_base_url == "https://icuhub.example.test"
     with pytest.raises(ValidationError, match="HTTPS ICUHUB"):
         Settings(
             recovery_enabled=True,
@@ -442,6 +452,69 @@ def test_password_policy_rejects_short_and_breached_passwords_before_persistence
             )
         assert mailer.verification == []
         assert await _owner_rows(owner_database_url, "SELECT id FROM local_account") == []
+
+    _run_app(app_database_url, scenario)
+
+
+def test_no_smtp_signup_atomically_creates_usable_local_account(
+    app_database_url: str, owner_database_url: str, clean_database: None
+) -> None:
+    settings = _settings(
+        smtp_host=None,
+        smtp_port=None,
+        smtp_from=None,
+        recovery_enabled=False,
+    )
+
+    async def scenario(engine: AsyncEngine) -> None:
+        service = LocalAuthService(
+            settings,
+            engine=engine,
+            mailer=None,
+            breach_checker=_BreachChecker(),
+            clock=_Clock(),
+        )
+        first_response = await service.signup(
+            email="immediate@example.test",
+            display_name="Immediate User",
+            password=_PASSWORD,
+            source_key="192.0.2.10",
+            request_id=_REQUEST_ID,
+        )
+        assert first_response == ACCOUNT_CREATED_RESPONSE
+        account = await store.account_by_email("immediate@example.test", engine=engine)
+        assert account is not None
+        assert account.user_id is not None and account.tenant_id is not None
+        assert account.verified_at == _NOW
+
+        duplicate_response = await service.signup(
+            email="IMMEDIATE@example.test",
+            display_name="Replacement User",
+            password=_NEW_PASSWORD,
+            source_key="192.0.2.10",
+            request_id=_REQUEST_ID,
+        )
+        assert duplicate_response == first_response
+        duplicate = await store.account_by_email("immediate@example.test", engine=engine)
+        assert duplicate == account
+        with pytest.raises(LocalAuthenticationError, match="invalid email or password"):
+            await service.login(
+                email="immediate@example.test", password=_NEW_PASSWORD, source_key="192.0.2.10"
+            )
+
+        principal = await service.login(
+            email="IMMEDIATE@example.test", password=_PASSWORD, source_key="192.0.2.10"
+        )
+        assert principal.account_id == account.account_id
+        assert principal.user_id == account.user_id
+        assert principal.tenant_id == account.tenant_id
+        assert len(await _owner_rows(owner_database_url, "SELECT id FROM end_user")) == 1
+        tokens = await _owner_rows(
+            owner_database_url,
+            "SELECT consumed_at FROM local_auth_token WHERE account_id = :account_id",
+            {"account_id": account.account_id},
+        )
+        assert len(tokens) == 1 and tokens[0]["consumed_at"] == _NOW
 
     _run_app(app_database_url, scenario)
 
