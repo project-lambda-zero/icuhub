@@ -6,6 +6,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.8] - 2026-12-28 -- Personal connections and connector runtime
+
 ### Added
 
 - `POST /v1/connections/test` runs the connector's real health check with the ordinary connection-creation payload, creates and attaches credentials automatically, and saves only healthy or degraded results. Failing, unevaluated, and exceptional tests roll back so corrected retries do not leave duplicate connections or credentials. The caller's exact connection scope is preserved, and consumer health checks accept either manage or read permission.
