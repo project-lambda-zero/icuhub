@@ -19,6 +19,7 @@ from icuhub.core.correlation import link_finding, record_raw_evidence
 from icuhub.core.credentials import EncryptedBlob
 from icuhub.core.outbox import add_event
 from icuhub.core.queue import DuplicateActiveJob, enqueue
+from icuhub.core.raw_batches import store_raw_batch
 from icuhub.core.retention import is_raw_batch_expired
 from icuhub.core.services import get_services
 from icuhub.kit.connector import Connector, StreamSpec
@@ -143,42 +144,6 @@ def _identity(document: dict[str, Any], kind: str) -> tuple[str, str, int, str |
     return source_uid, fingerprint, severity_id, info.get("title")
 
 
-async def _store_raw(
-    session: AsyncSession,
-    tenant_id: uuid.UUID,
-    connection: Connection,
-    *,
-    origin: str,
-    stream: str,
-    payload: bytes,
-    record_count: int,
-    parser_version: str,
-    sync_run_id: uuid.UUID | None,
-) -> RawBatch:
-    services = get_services()
-    raw_id = uuid.uuid4()
-    blob = await services.broker.encrypt_blob(tenant_id, raw_id, payload)
-    raw = RawBatch(
-        id=raw_id,
-        tenant_id=tenant_id,
-        connection_id=connection.id,
-        sync_run_id=sync_run_id,
-        origin=origin,
-        stream=stream,
-        digest="sha256:" + hashlib.sha256(payload).hexdigest(),
-        record_count=record_count,
-        parser_version=parser_version,
-        kek_id=blob.kek_id,
-        dek_wrapped=blob.dek_wrapped,
-        nonce=blob.nonce,
-        payload_enc=blob.ciphertext,
-        expires_at=datetime.now(UTC) + timedelta(days=services.settings.raw_retention_days),
-    )
-    session.add(raw)
-    await session.flush()
-    return raw
-
-
 async def commit_batch(
     session: AsyncSession,
     *,
@@ -195,7 +160,7 @@ async def commit_batch(
 ) -> dict[str, Any]:
     """Map, quarantine, upsert, emit, and advance the checkpoint in one transaction."""
     mapper = connector.mappers()[stream]
-    raw = await _store_raw(
+    raw = await store_raw_batch(
         session,
         connection.tenant_id,
         connection,
@@ -822,7 +787,7 @@ async def submit_import(
     ).scalar_one_or_none()
     if existing is not None:
         return existing
-    raw = await _store_raw(
+    raw = await store_raw_batch(
         session,
         caller.tenant_id,
         connection,

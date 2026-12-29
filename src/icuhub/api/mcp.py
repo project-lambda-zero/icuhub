@@ -37,6 +37,7 @@ from icuhub.core.policy import PolicyInput, effective_outcome, evaluate
 from icuhub.core.services import get_services
 from icuhub.kit.connector import Connector
 from icuhub.kit.errors import NotFound
+from icuhub.kit.manifest import operation_input_schema, operation_output_schema
 from icuhub.kit.types import ActionSubmission
 from icuhub.storage.db import session_scope
 from icuhub.storage.models import Connection, PolicyRule, Tenant
@@ -108,39 +109,58 @@ async def _rules_and_switches(session: AsyncSession, caller: Caller) -> tuple[li
     return rules, deployment, tenant_on
 
 
-def _read_output_schema(output_model: type[BaseModel]) -> dict[str, Any]:
-    """Describe the existing ``{"result": ...}`` read envelope without hiding the connector schema."""
-    return {
-        "type": "object",
-        "properties": {"result": output_model.model_json_schema()},
-        "required": ["result"],
-        "additionalProperties": False,
-    }
-
-
-def _tool_for(slug: str, name: str, spec: Any, read: bool) -> types.Tool:
+def _tool_for(connection: Connection, cls: type[Connector], name: str, spec: Any, read: bool) -> types.Tool:
     destructive = not read and spec.classification == "destructive"
     function = spec.fn if read else spec.plan
     annotations = types.ToolAnnotations(
-        title=f"{slug}.{name}",
+        title=f"{connection.slug}.{name}",
         read_only_hint=read,
         destructive_hint=destructive,
         idempotent_hint=read or spec.idempotency != "none",
         open_world_hint=True,
     )
-    description = inspect.getdoc(function)
+    description = spec.description if read else None
+    description = description or inspect.getdoc(function)
     if description is None:
         description = (
-            f"Run the read-only {name} operation on {slug}."
+            f"Run the read-only {name} operation on {connection.slug}."
             if read
-            else f"Submit {name} on {slug} through durable policy, approval, and execution gates."
+            else f"Submit {name} on {connection.slug} through durable policy, approval, and execution gates."
         )
+    health = connection.last_health_json if isinstance(connection.last_health_json, dict) else {}
+    health_status = health.get("status") if isinstance(health.get("status"), str) else connection.status
+    metadata = None
+    if read:
+        metadata = {
+            "icuhub": {
+                "connection": {
+                    "kind": connection.kind,
+                    "slug": connection.slug,
+                    "display_name": connection.display_name,
+                    "manifest_version": cls.version,
+                    "health_status": health_status,
+                },
+                "capability_tags": [spec.capability] if spec.capability is not None else [],
+                "search_keywords": list(spec.search_keywords),
+                "intent_examples": [example.intent for example in spec.examples],
+            }
+        }
     return types.Tool(
-        name=f"{slug}.{name}",
+        name=f"{connection.slug}.{name}",
         description=description,
-        input_schema=spec.input_model.model_json_schema(),
-        output_schema=_read_output_schema(spec.output_model) if read else spec.output_model.model_json_schema(),
+        input_schema=operation_input_schema(spec) if read else spec.input_model.model_json_schema(),
+        output_schema=(
+            {
+                "type": "object",
+                "properties": {"result": operation_output_schema(spec)},
+                "required": ["result"],
+                "additionalProperties": False,
+            }
+            if read
+            else spec.output_model.model_json_schema()
+        ),
         annotations=annotations,
+        meta=metadata,
     )
 
 
@@ -225,7 +245,7 @@ async def _list_tools(
                 decision = evaluate(rules, req)
                 outcome = effective_outcome(decision, req, deployment_switch=deployment, tenant_switch=tenant_on)
                 if outcome != "denied":
-                    tools.append(_tool_for(connection.slug, name, spec, read))
+                    tools.append(_tool_for(connection, cls, name, spec, read))
     return types.ListToolsResult(tools=tools)
 
 

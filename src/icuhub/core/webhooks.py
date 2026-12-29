@@ -17,6 +17,7 @@ from icuhub.core.audit import append as audit_append
 from icuhub.core.connections import connection_execution_caller, execution_caller, get_connection
 from icuhub.core.credentials import EncryptedBlob
 from icuhub.core.queue import DuplicateActiveJob, enqueue
+from icuhub.core.raw_batches import store_raw_batch
 from icuhub.core.retention import is_raw_batch_expired
 from icuhub.core.services import get_services
 from icuhub.kit.errors import WebhookRejected
@@ -173,9 +174,7 @@ async def receive(endpoint_id: str, headers: dict[str, str], body: bytes) -> Rec
         ).scalar_one_or_none()
         if existing is not None:
             return Receipt(status_code=200, delivery_id=str(existing.id), detail="duplicate")
-        from icuhub.core.sync import _store_raw  # noqa: PLC0415
-
-        raw = await _store_raw(
+        raw = await store_raw_batch(
             session,
             endpoint.tenant_id,
             connection,
