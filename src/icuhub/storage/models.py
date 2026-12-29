@@ -59,6 +59,7 @@ __all__ = [
     "LocalAuthToken",
     "LocalBrowserSession",
     "Notification",
+    "OperationSnapshot",
     "OutboxEvent",
     "PolicyRule",
     "QuarantineItem",
@@ -359,6 +360,33 @@ class RawBatch(Base):
     payload_enc: Mapped[bytes]
     created_at: Mapped[datetime] = _created()
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class OperationSnapshot(Base):
+    """Owner/grant-bound metadata; incident plaintext exists only in the linked encrypted raw batch."""
+
+    __tablename__ = "operation_snapshot"
+    __table_args__ = (
+        CheckConstraint("record_count >= 0", name="ck_operation_snapshot_record_count_nonnegative"),
+        CheckConstraint("expires_at > created_at", name="ck_operation_snapshot_expiry_after_creation"),
+        Index("ix_operation_snapshot_expires_at", "expires_at"),
+        Index("ix_operation_snapshot_owner_connection", "owner_user_id", "connection_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant()
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("end_user.id", ondelete="CASCADE"), index=True)
+    grant_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("consumer_grant.id", ondelete="CASCADE"), index=True)
+    connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("connection.id", ondelete="CASCADE"), index=True)
+    raw_batch_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("raw_batch.id", ondelete="CASCADE"), unique=True
+    )
+    kind: Mapped[str] = mapped_column(String(100))
+    query_hash: Mapped[str] = mapped_column(String(64))
+    complete: Mapped[bool] = mapped_column(Boolean)
+    record_count: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class RawBatchTombstone(Base):

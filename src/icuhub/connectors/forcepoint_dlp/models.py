@@ -159,6 +159,21 @@ class ForcepointDlpConfig(ConnectorConfig):
     write_enabled: bool = False
     initial_lookback_days: int = Field(default=7, ge=1, le=365)
     overlap_s: int = Field(default=300, ge=0, le=86_400)
+    query_max_vendor_calls: int = Field(
+        default=32, ge=1, le=256, description="Maximum vendor calls for one adaptive incident investigation."
+    )
+    query_max_records: int = Field(
+        default=50_000, ge=1, le=500_000, description="Maximum unique post-filtered records retained in one snapshot."
+    )
+    snapshot_ttl_minutes: int = Field(
+        default=30, ge=1, le=1_440, description="Encrypted incident snapshot lifetime; page access fails after expiry."
+    )
+    snapshot_max_bytes: int = Field(
+        default=26_214_400,
+        ge=1_024,
+        le=104_857_600,
+        description="Maximum canonical JSON bytes encrypted into one incident snapshot.",
+    )
 
     @field_validator("manager_timezone")
     @classmethod
@@ -173,32 +188,125 @@ class ForcepointDlpConfig(ConnectorConfig):
 
 
 class GetIncidentsArgs(_StrictArgs):
-    """POST /dlp/rest/v1/incidents/ arguments.
+    """Vendor-shaped POST /dlp/rest/v1/incidents arguments.
 
-    The root guide requires ID mode or filter mode, not both. The parameter table instead says
-    filters are ignored when IDs are present; this model follows the safer root-level rejection.
+    Exactly one mode is accepted: positive decimal ``ids`` with no filters, or filter mode
+    with both exact manager-local dates. DISCOVERY rejects destination, policies, action,
+    source, endpoint_type, and channel. The vendor has no page or continuation argument.
     """
 
-    type: IncidentType
-    ids: list[VendorId] | None = Field(default=None, min_length=1, max_length=1_000)
-    sort_by: IncidentSort | None = None
-    from_date: str | None = None
-    to_date: str | None = None
-    detected_by: str | None = None
-    analyzed_by: str | None = None
-    event_id: VendorId | None = None
-    destination: str | None = None
-    policies: str | None = None
-    action: IncidentAction | None = None
-    source: str | None = None
-    # The five documented values plus administrator-defined custom status strings are accepted.
-    status: str | None = Field(default=None, min_length=1)
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "oneOf": [
+                {
+                    "title": "ID mode",
+                    "description": "Supply ids and no filter, date, sort, or ignore flag fields.",
+                    "required": ["type", "ids"],
+                    "properties": {"ids": {"type": "array", "minItems": 1, "maxItems": 1000}},
+                    "not": {
+                        "anyOf": [
+                            {"required": [name]}
+                            for name in sorted(_GET_FILTER_FIELDS)
+                        ]
+                    },
+                },
+                {
+                    "title": "Filter mode",
+                    "description": "Supply both exact dates and no ids; all other filters are optional.",
+                    "required": ["type", "from_date", "to_date"],
+                    "properties": {
+                        "from_date": {"type": "string", "pattern": r"^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$"},
+                        "to_date": {"type": "string", "pattern": r"^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$"},
+                    },
+                    "not": {"required": ["ids"]},
+                },
+            ],
+            "allOf": [
+                {
+                    "if": {"properties": {"type": {"const": "DISCOVERY"}}, "required": ["type"]},
+                    "then": {
+                        "not": {
+                            "anyOf": [{"required": [name]} for name in _INCIDENTS_ONLY_FILTERS]
+                        }
+                    },
+                }
+            ],
+            "examples": [
+                {"type": "INCIDENTS", "ids": [373623, "373624"]},
+                {
+                    "type": "INCIDENTS",
+                    "from_date": "30/11/2026 23:59:59",
+                    "to_date": "02/12/2026 00:00:00",
+                    "sort_by": "INSERT_DATE",
+                    "severity": "HIGH",
+                    "action": "BLOCKED",
+                    "remove_ignored_incidents": False,
+                },
+                {
+                    "type": "INCIDENTS",
+                    "from_date": "01/12/2026 00:00:00",
+                    "to_date": "01/12/2026 01:00:00",
+                    "channel": "ENDPOINT_REMOVABLE_MEDIA",
+                    "status": "CUSTOM_REVIEW",
+                },
+                {
+                    "type": "DISCOVERY",
+                    "from_date": "01/11/2026 00:00:00",
+                    "to_date": "01/12/2026 00:00:00",
+                    "severity": "HIGH",
+                    "assigned_to": "analyst@example.test",
+                },
+            ],
+        },
+    )
+
+    type: IncidentType = Field(description="INCIDENTS for DLP incidents or DISCOVERY for discovery incidents.")
+    ids: list[VendorId] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=1_000,
+        description="ID mode only: 1-1000 positive integer or decimal-string incident IDs; no filters permitted.",
+    )
+    sort_by: IncidentSort | None = Field(
+        default=None, description="Filter mode only: INSERT_DATE is the vendor-supported incident ordering."
+    )
+    from_date: str | None = Field(
+        default=None,
+        pattern=r"^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$",
+        description=(
+            "Filter mode required exact dd/MM/yyyy HH:mm:ss manager-local timestamp. "
+            "Use prepare_incident_query for server-resolved calendar, relative, or aware-datetime windows."
+        ),
+        examples=["01/12/2026 00:00:00"],
+    )
+    to_date: str | None = Field(
+        default=None,
+        pattern=r"^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$",
+        description="Filter mode required exact dd/MM/yyyy HH:mm:ss manager-local end timestamp.",
+        examples=["02/12/2026 00:00:00"],
+    )
+    detected_by: str | None = Field(default=None, min_length=1, max_length=512)
+    analyzed_by: str | None = Field(default=None, min_length=1, max_length=512)
+    event_id: VendorId | None = Field(default=None, description="Positive integer or decimal-string vendor event ID.")
+    destination: str | None = Field(default=None, min_length=1, max_length=2048, description="INCIDENTS only.")
+    policies: str | None = Field(default=None, min_length=1, max_length=2048, description="INCIDENTS only.")
+    action: IncidentAction | None = Field(default=None, description="INCIDENTS only enforcement action.")
+    source: str | None = Field(default=None, min_length=1, max_length=2048, description="INCIDENTS only.")
+    status: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="Documented status or an administrator-defined custom status string; custom values are passed through.",
+    )
     severity: IncidentSeverity | None = None
-    endpoint_type: IncidentEndpointType | None = None
-    channel: IncidentChannel | None = None
-    assigned_to: str | None = None
-    tag: str | None = None
-    remove_ignored_incidents: bool = False
+    endpoint_type: IncidentEndpointType | None = Field(default=None, description="INCIDENTS only.")
+    channel: IncidentChannel | None = Field(default=None, description="INCIDENTS only; rejected for DISCOVERY.")
+    assigned_to: str | None = Field(default=None, min_length=1, max_length=512)
+    tag: str | None = Field(default=None, min_length=1, max_length=100)
+    remove_ignored_incidents: bool = Field(
+        default=False, description="Filter mode only: ask the vendor to omit ignored incidents."
+    )
 
     @field_validator("from_date", "to_date")
     @classmethod

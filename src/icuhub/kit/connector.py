@@ -23,6 +23,7 @@ from icuhub.kit.types import ActionSubmission, ConnectorConfig, HealthReport, Sc
 if TYPE_CHECKING:
     from icuhub.kit.auth import AuthStrategy, RefreshCoordinator
     from icuhub.kit.http import VendorHttp
+    from icuhub.kit.snapshots import OperationSnapshotStore
     from icuhub.kit.webhook import WebhookVerifier
 
 __all__ = [
@@ -33,6 +34,7 @@ __all__ = [
     "ConnectorContext",
     "ImporterSpec",
     "MapperSpec",
+    "OperationExample",
     "OperationSpec",
     "RedactingLoggerAdapter",
     "SecretRedactor",
@@ -152,6 +154,7 @@ class ConnectorContext:
     connection_id: str
     tenant_id: str
     http: VendorHttp | None = None
+    snapshots: OperationSnapshotStore | None = None
 
 
 def build_context(
@@ -161,6 +164,7 @@ def build_context(
     connection_id: str,
     tenant_id: str,
     logger: logging.Logger | None = None,
+    snapshots: OperationSnapshotStore | None = None,
 ) -> ConnectorContext:
     """Build a context whose secret reads are registered for log redaction."""
     redactor = SecretRedactor()
@@ -170,6 +174,7 @@ def build_context(
         clock=clock,
         connection_id=connection_id,
         tenant_id=tenant_id,
+        snapshots=snapshots,
     )
 
 
@@ -199,6 +204,15 @@ class MapperSpec:
 
 
 @dataclass(frozen=True)
+class OperationExample:
+    """A complete synthetic invocation and optional typed result for one operator intent."""
+
+    intent: str
+    arguments: dict[str, Any]
+    result: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
 class OperationSpec:
     name: str
     fn: Callable[..., Any]
@@ -208,6 +222,9 @@ class OperationSpec:
     output_model: type[BaseModel]
     egress_class: str
     binary: bool = False
+    description: str | None = None
+    search_keywords: tuple[str, ...] = ()
+    examples: tuple[OperationExample, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -297,8 +314,11 @@ def operation(
     capability: str | None = None,
     egress_class: str = "vendor_tenant",
     binary: bool = False,
+    description: str | None = None,
+    search_keywords: tuple[str, ...] = (),
+    examples: tuple[OperationExample, ...] = (),
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Declare a read-only operation; binary results use a dedicated REST response path."""
+    """Declare a read-only operation with optional discovery metadata and validated examples."""
 
     def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
         return _attach(
@@ -312,6 +332,9 @@ def operation(
                 output_model=output_model,
                 egress_class=egress_class,
                 binary=binary,
+                description=description,
+                search_keywords=search_keywords,
+                examples=examples,
             ),
         )
 
@@ -489,6 +512,17 @@ def _check_operation(cls: type, spec: OperationSpec) -> None:
         raise _fail(cls, f"{owner} egress_class {spec.egress_class!r} is not valid")
     if not inspect.iscoroutinefunction(spec.fn):
         raise _fail(cls, f"{owner} must be an async function")
+    if any(not keyword.strip() for keyword in spec.search_keywords):
+        raise _fail(cls, f"{owner} search keywords must be non-empty")
+    for example in spec.examples:
+        if not example.intent.strip():
+            raise _fail(cls, f"{owner} has an example with an empty intent")
+        try:
+            spec.input_model.model_validate(example.arguments)
+            if example.result is not None:
+                spec.output_model.model_validate(example.result)
+        except ValueError:
+            raise _fail(cls, f"{owner} example {example.intent!r} does not match its typed contract") from None
 
 
 def _check_action(cls: type, spec: ActionSpec) -> None:
