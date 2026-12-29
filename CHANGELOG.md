@@ -6,6 +6,13 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.9] - 2026-12-30 -- Forcepoint DLP incident investigation
+
+### Added
+
+- Forcepoint DLP now publishes validated ID/filter query schemas, rich operation descriptions, synthetic examples, and namespaced MCP connection and intent metadata. New `prepare_incident_query`, `investigate_incidents`, `summarize_incidents`, and `read_incident_page` reads resolve typed calendar, relative-duration, and exact aware windows using the server clock and manager timezone. ICUHUB-derived adaptive slicing, exact-boundary filtering, de-duplication, complete-coverage reporting, deterministic aggregation, and stable pages are explicitly distinct from vendor pagination and semantic search.
+- Migration 0019 adds tenant/owner/grant/connection-bound operation snapshots. Canonical incident payloads use encrypted raw-batch storage with byte and record caps, shared expiry, revoked-grant and inactive-connection denial, stable offset pages, and raw-retention cleanup. No export operation is advertised.
+
 ## [0.0.8] - 2026-12-28 -- Personal connections and connector runtime
 
 ### Added

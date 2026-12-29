@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from icuhub.kit.auth import SessionLogin
-from icuhub.kit.connector import Connector, action, mapper, operation, stream
+from icuhub.kit.connector import Connector, OperationExample, action, mapper, operation, stream
 from icuhub.kit.errors import (
     AuthFailed,
     BudgetExhausted,
@@ -27,6 +27,7 @@ from icuhub.kit.errors import (
     VendorContractError,
 )
 from icuhub.kit.http import HttpResult
+from icuhub.kit.snapshots import OperationSnapshotMetadata, OperationSnapshotStore
 from icuhub.kit.types import (
     CapabilityHealth,
     ConnectorConfig,
@@ -61,6 +62,31 @@ from .policy_models import (
     RuleExceptionDetailsResult,
     RuleExceptionsArgs,
     RuleExceptionsInput,
+)
+from .queries import (
+    CollectedIncidents,
+    collect_incidents,
+    project_page,
+    require_complete_coverage,
+    validate_expected_query_hash,
+)
+from .queries import (
+    prepare_incident_query as compile_incident_query,
+)
+from .queries import (
+    summarize_incidents as aggregate_incidents,
+)
+from .query_models import (
+    IncidentInvestigationRequest,
+    IncidentInvestigationResult,
+    IncidentPageRequest,
+    IncidentPageResult,
+    IncidentQueryPlan,
+    IncidentQueryRequest,
+    IncidentSnapshotPayload,
+    IncidentSummaryProjection,
+    IncidentSummaryRequest,
+    IncidentSummaryResult,
 )
 
 __all__ = ["ForcepointDlp"]
@@ -175,7 +201,7 @@ class ForcepointDlp(Connector):
     """Forcepoint DLP and Discovery incident search, ingestion, and policy reads."""
 
     kind: ClassVar[str] = "forcepoint_dlp"
-    version: ClassVar[str] = "0.1.0"
+    version: ClassVar[str] = "0.1.1"
     display_name: ClassVar[str] = "Forcepoint DLP"
     support: ClassVar[Literal["core", "community", "archived"]] = "core"
     config_model: ClassVar[type[ConnectorConfig]] = ForcepointDlpConfig
@@ -281,8 +307,57 @@ class ForcepointDlp(Connector):
         input_model=GetIncidentsArgs,
         output_model=IncidentListResult,
         egress_class="internal",
+        search_keywords=("DLP", "incidents", "vendor query", "exact timestamps", "ID lookup"),
+        examples=(
+            OperationExample(
+                intent="Look up specific Forcepoint incident IDs without a time window or filters.",
+                arguments={"type": "INCIDENTS", "ids": [373623, "373624"]},
+            ),
+            OperationExample(
+                intent="Run an exact vendor-timestamp query for high-severity blocked DLP incidents.",
+                arguments={
+                    "type": "INCIDENTS",
+                    "from_date": "30/11/2026 23:59:59",
+                    "to_date": "02/12/2026 00:00:00",
+                    "sort_by": "INSERT_DATE",
+                    "severity": "HIGH",
+                    "action": "BLOCKED",
+                    "remove_ignored_incidents": False,
+                },
+            ),
+            OperationExample(
+                intent="Query removable-media incidents with an administrator-defined custom status.",
+                arguments={
+                    "type": "INCIDENTS",
+                    "from_date": "01/12/2026 00:00:00",
+                    "to_date": "01/12/2026 01:00:00",
+                    "channel": "ENDPOINT_REMOVABLE_MEDIA",
+                    "status": "CUSTOM_REVIEW",
+                },
+            ),
+            OperationExample(
+                intent="Query DISCOVERY incidents using only filters supported for that incident type.",
+                arguments={
+                    "type": "DISCOVERY",
+                    "from_date": "01/11/2026 00:00:00",
+                    "to_date": "01/12/2026 00:00:00",
+                    "severity": "HIGH",
+                    "assigned_to": "analyst@example.test",
+                },
+            ),
+        ),
     )
     async def get_incidents(self, args: GetIncidentsArgs) -> IncidentListResult:
+        """Call Forcepoint's vendor-shaped incident endpoint without hidden rerouting.
+
+        Use exactly one of ID mode or filter mode. Filter dates are second-precision
+        dd/MM/yyyy HH:mm:ss strings in manager time; DISCOVERY forbids DLP-only filters.
+        Forcepoint offers no continuation argument here. A response with total_count above
+        total_returned is capped and is not complete range coverage. For server-resolved
+        dates, adaptive complete collection, summaries, or stable snapshot pages, use
+        prepare_incident_query, investigate_incidents, summarize_incidents, and
+        read_incident_page instead. This operation does not perform semantic search.
+        """
         result = await self.http.request(
             "POST",
             _INCIDENTS_PATH,
@@ -306,6 +381,291 @@ class ForcepointDlp(Connector):
                 }
             )
         return _validate_incident_counts(parsed)
+
+    def _prepare_query(self, query: IncidentQueryRequest) -> IncidentQueryPlan:
+        return compile_incident_query(
+            query,
+            self._config(),
+            now=self.ctx.clock(),
+            connector_version=self.version,
+        )
+
+    def _snapshot_store(self) -> OperationSnapshotStore:
+        if self.ctx.snapshots is None:
+            raise ConfigError("incident snapshots require the caller-bound connector runtime")
+        return self.ctx.snapshots
+
+    async def _collect_snapshot(
+        self,
+        query: IncidentQueryRequest,
+        expected_query_hash: str | None,
+        *,
+        require_complete: bool,
+    ) -> tuple[IncidentQueryPlan, CollectedIncidents, OperationSnapshotMetadata]:
+        plan = self._prepare_query(query)
+        validate_expected_query_hash(plan, expected_query_hash)
+        config = self._config()
+        collected = await collect_incidents(
+            self,
+            plan,
+            max_vendor_calls=config.query_max_vendor_calls,
+            max_records=config.query_max_records,
+        )
+        if require_complete:
+            require_complete_coverage(collected.coverage)
+        payload = IncidentSnapshotPayload(query_plan=plan, coverage=collected.coverage, incidents=collected.incidents)
+        metadata = await self._snapshot_store().create(
+            kind=payload.kind,
+            query_hash=plan.query_hash,
+            complete=collected.coverage.complete,
+            record_count=len(collected.incidents),
+            payload=payload.model_dump(mode="json"),
+            ttl_minutes=config.snapshot_ttl_minutes,
+            max_bytes=config.snapshot_max_bytes,
+        )
+        return plan, collected, metadata
+
+    @operation(
+        "prepare_incident_query",
+        classification="read",
+        capability="TelemetrySearch",
+        input_model=IncidentQueryRequest,
+        output_model=IncidentQueryPlan,
+        egress_class="internal",
+        search_keywords=("DLP", "prepare", "today", "relative dates", "calendar range", "timezone"),
+        examples=(
+            OperationExample(
+                intent="Resolve today's high-severity blocked incidents without retrieving incidents.",
+                arguments={
+                    "incident_type": "INCIDENTS",
+                    "window": {"kind": "today"},
+                    "filters": {"severity": "HIGH", "action": "BLOCKED"},
+                    "sort_by": "INSERT_DATE",
+                    "remove_ignored_incidents": False,
+                },
+            ),
+            OperationExample(
+                intent="Resolve an exact relative duration using the server clock and manager timezone.",
+                arguments={
+                    "incident_type": "INCIDENTS",
+                    "window": {"kind": "relative", "amount": 24, "unit": "hours"},
+                    "filters": {"channel": "ENDPOINT_REMOVABLE_MEDIA"},
+                },
+            ),
+            OperationExample(
+                intent="Compile an arbitrary inclusive calendar range across a DST transition.",
+                arguments={
+                    "incident_type": "DISCOVERY",
+                    "window": {
+                        "kind": "date_range",
+                        "start_date": "2026-11-01",
+                        "end_date": "2026-11-30",
+                        "timezone": "America/New_York",
+                    },
+                    "filters": {"severity": "HIGH"},
+                },
+            ),
+            OperationExample(
+                intent="Compile an exact offset-aware half-open datetime range.",
+                arguments={
+                    "incident_type": "INCIDENTS",
+                    "window": {
+                        "kind": "datetime_range",
+                        "start": "2026-12-01T00:00:00Z",
+                        "end": "2026-12-08T00:00:00Z",
+                    },
+                },
+            ),
+        ),
+    )
+    async def prepare_incident_query(self, args: IncidentQueryRequest) -> IncidentQueryPlan:
+        """Resolve and validate a typed incident query without making an incident request.
+
+        Calendar presets and dates use the server clock and selected IANA timezone, defaulting
+        to manager_timezone. Relative durations end at the server clock. Exact datetime ranges
+        require offsets and are half-open. The returned query_hash detects later drift; it is
+        not approval. Adaptive slicing, snapshots, and exact post-filtering are ICUHUB-derived,
+        not Forcepoint pagination or semantic search features.
+        """
+        return self._prepare_query(args)
+
+    @operation(
+        "investigate_incidents",
+        classification="read",
+        capability="TelemetrySearch",
+        input_model=IncidentInvestigationRequest,
+        output_model=IncidentInvestigationResult,
+        egress_class="internal",
+        search_keywords=("DLP", "investigate", "complete incidents", "adaptive windows", "snapshot"),
+        examples=(
+            OperationExample(
+                intent="Collect today's high-severity incidents into an encrypted stable snapshot.",
+                arguments={
+                    "query": {
+                        "incident_type": "INCIDENTS",
+                        "window": {"kind": "today"},
+                        "filters": {"severity": "HIGH"},
+                        "sort_by": "INSERT_DATE",
+                        "remove_ignored_incidents": False,
+                    },
+                    "limit": 50,
+                    "fields": ["id", "incident_time", "severity", "status", "action", "channel"],
+                },
+            ),
+            OperationExample(
+                intent="Investigate an exact aware datetime range with a prepare-hash drift check.",
+                arguments={
+                    "query": {
+                        "incident_type": "INCIDENTS",
+                        "window": {
+                            "kind": "datetime_range",
+                            "start": "2026-12-01T00:00:00Z",
+                            "end": "2026-12-08T00:00:00Z",
+                        },
+                    },
+                    "expected_query_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "limit": 50,
+                },
+            ),
+        ),
+    )
+    async def investigate_incidents(self, args: IncidentInvestigationRequest) -> IncidentInvestigationResult:
+        """Collect exact coverage adaptively and return the first stable encrypted-snapshot page.
+
+        Truncated vendor responses split into bounded time slices. Results are post-filtered
+        to exact aware boundaries, de-duplicated, and stably ordered. Incomplete coverage is
+        explicit; no first 10,000-row sample is presented as complete. Subsequent pages use
+        read_incident_page under the same owner, tenant, grant, and connection binding.
+        """
+        plan, collected, metadata = await self._collect_snapshot(
+            args.query, args.expected_query_hash, require_complete=False
+        )
+        incidents, page = project_page(collected.incidents, offset=0, limit=args.limit, fields=args.fields)
+        return IncidentInvestigationResult(
+            query_plan=plan,
+            coverage=collected.coverage,
+            snapshot_id=metadata.snapshot_id,
+            expires_at=metadata.expires_at,
+            incidents=incidents,
+            page=page,
+            summary_projection=IncidentSummaryProjection(
+                total=page.total,
+                returned=len(incidents),
+                complete=collected.coverage.complete,
+                next_offset=page.next_offset,
+            ),
+        )
+
+    @operation(
+        "summarize_incidents",
+        classification="read",
+        capability="TelemetrySearch",
+        input_model=IncidentSummaryRequest,
+        output_model=IncidentSummaryResult,
+        egress_class="internal",
+        search_keywords=("DLP", "summary", "aggregate", "severity counts", "today", "complete coverage"),
+        examples=(
+            OperationExample(
+                intent="Summarize today's high-severity incidents by severity, status, and action.",
+                arguments={
+                    "query": {
+                        "incident_type": "INCIDENTS",
+                        "window": {"kind": "today"},
+                        "filters": {"severity": "HIGH"},
+                    },
+                    "group_by": ["severity", "status", "action"],
+                    "top": 10,
+                },
+            ),
+            OperationExample(
+                intent="Count an inclusive calendar month by policy and removable-media channel.",
+                arguments={
+                    "query": {
+                        "incident_type": "INCIDENTS",
+                        "window": {
+                            "kind": "date_range",
+                            "start_date": "2026-11-01",
+                            "end_date": "2026-11-30",
+                            "timezone": "America/New_York",
+                        },
+                        "filters": {"channel": "ENDPOINT_REMOVABLE_MEDIA"},
+                    },
+                    "group_by": ["policy", "channel"],
+                    "top": 20,
+                },
+            ),
+        ),
+    )
+    async def summarize_incidents(self, args: IncidentSummaryRequest) -> IncidentSummaryResult:
+        """Aggregate only a complete de-duplicated snapshot; fail closed on partial coverage.
+
+        Groups are deterministic ICUHUB computations, with unknown buckets, stable tie order,
+        and an other_count beyond top. This is not a Forcepoint aggregation endpoint and does
+        not extrapolate from capped samples or claim semantic incident relevance.
+        """
+        plan, collected, metadata = await self._collect_snapshot(
+            args.query, args.expected_query_hash, require_complete=True
+        )
+        return IncidentSummaryResult(
+            query_plan=plan,
+            query_hash=plan.query_hash,
+            generated_at=self.ctx.clock(),
+            total=len(collected.incidents),
+            groups=aggregate_incidents(collected.incidents, group_by=args.group_by, top=args.top),
+            coverage=collected.coverage,
+            snapshot_id=metadata.snapshot_id,
+            expires_at=metadata.expires_at,
+        )
+
+    @operation(
+        "read_incident_page",
+        classification="read",
+        capability="TelemetrySearch",
+        input_model=IncidentPageRequest,
+        output_model=IncidentPageResult,
+        egress_class="internal",
+        search_keywords=("DLP", "incident page", "snapshot pagination", "stable results"),
+        examples=(
+            OperationExample(
+                intent="Read the next stable page without calling Forcepoint again.",
+                arguments={
+                    "snapshot_id": "123e4567-e89b-42d3-a456-426614174000",
+                    "offset": 50,
+                    "limit": 50,
+                    "fields": ["id", "incident_time", "severity", "status"],
+                },
+            ),
+        ),
+    )
+    async def read_incident_page(self, args: IncidentPageRequest) -> IncidentPageResult:
+        """Read one unexpired snapshot page without another vendor request.
+
+        The runtime rechecks current connection status and exact owner, tenant, consumer grant,
+        and connection selection before decryption. Offset paging is stable because it reads the
+        encrypted snapshot, not a repeated live query. Expired, revoked, relinked, cross-owner,
+        and cross-grant access fails closed.
+        """
+        snapshot = await self._snapshot_store().read(args.snapshot_id)
+        payload = IncidentSnapshotPayload.model_validate(snapshot.payload)
+        if (
+            snapshot.metadata.query_hash != payload.query_plan.query_hash
+            or snapshot.metadata.complete != payload.coverage.complete
+            or snapshot.metadata.record_count != len(payload.incidents)
+            or payload.coverage.records != len(payload.incidents)
+        ):
+            raise VendorContractError("incident snapshot metadata does not match its encrypted payload")
+        incidents, page = project_page(
+            payload.incidents, offset=args.offset, limit=args.limit, fields=args.fields
+        )
+        return IncidentPageResult(
+            query_plan=payload.query_plan,
+            query_hash=payload.query_plan.query_hash,
+            coverage=payload.coverage,
+            snapshot_id=args.snapshot_id,
+            expires_at=snapshot.metadata.expires_at,
+            incidents=incidents,
+            page=page,
+        )
 
     @operation(
         "list_enabled_policies",

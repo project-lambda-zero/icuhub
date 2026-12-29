@@ -15,6 +15,7 @@ from icuhub.core.audit import append as audit_append
 from icuhub.core.auth_types import Caller, require_scope
 from icuhub.core.connections import get_connection, secret_fields
 from icuhub.core.credentials import CredentialBroker, CredentialNotFound
+from icuhub.core.operation_snapshots import OperationSnapshots
 from icuhub.core.outbox import add_event
 from icuhub.core.policy import PolicyInput, evaluate
 from icuhub.core.vendor_oauth import refresh_coordinator_for_session
@@ -135,11 +136,16 @@ class ConnectorRuntime:
         cls = self._class(connection)
         config = cls.config_model.model_validate(connection.config_json)
         secrets = _BrokerSecrets(self._broker, connection, cls, session)
+
+        def clock() -> datetime:
+            return datetime.now(UTC)
+
         ctx = build_context(
             secrets=secrets,
-            clock=lambda: datetime.now(UTC),
+            clock=clock,
             connection_id=str(connection.id),
             tenant_id=str(connection.tenant_id),
+            snapshots=OperationSnapshots(session, caller, connection, self._broker, clock=clock),
         )
         connector = cls(config, ctx)
         auth = await connector.build_auth()
