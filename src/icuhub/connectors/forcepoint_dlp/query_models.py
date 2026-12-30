@@ -354,6 +354,33 @@ class IncidentQueryPlan(_StrictModel):
     def _serialize_initial_args(self, value: GetIncidentsArgs) -> dict[str, object]:
         return value.model_dump(mode="json", exclude_unset=True, exclude_none=True)
 
+    @field_validator("effective_start", "effective_end")
+    @classmethod
+    def _aware_effective_boundary(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("effective query boundaries must include an explicit UTC offset")
+        return value
+
+    @field_validator("timezone", "manager_timezone")
+    @classmethod
+    def _valid_plan_timezone(cls, value: str) -> str:
+        validated = _timezone(value)
+        if validated is None:  # pragma: no cover - the input field is non-nullable.
+            raise ValueError("timezone must be a valid IANA timezone name")
+        return validated
+
+    @model_validator(mode="after")
+    def _consistent_effective_window(self) -> Self:
+        if self.normalized_request.ids is not None:
+            if self.effective_start is not None or self.effective_end is not None or self.vendor_window is not None:
+                raise ValueError("ID lookup plans cannot contain an effective or vendor window")
+            return self
+        if self.effective_start is None or self.effective_end is None or self.vendor_window is None:
+            raise ValueError("windowed query plans require effective_start, effective_end, and vendor_window")
+        if self.effective_start >= self.effective_end:
+            raise ValueError("effective_start must be earlier than effective_end")
+        return self
+
 
 class IncidentCoverage(_StrictModel):
     """Completeness evidence for deterministic adaptive collection."""
@@ -364,12 +391,21 @@ class IncidentCoverage(_StrictModel):
         "query_cap_exhausted",
         "unsplittable_window",
         "unplaceable_records",
+        "ambiguous_time_range_membership",
         "invalid_contract",
     ] | None = None
     vendor_calls: int = Field(ge=0)
     vendor_returned: int = Field(ge=0, description="Rows returned across overlapping vendor calls before de-duplication.")
     records: int = Field(ge=0, description="Unique, exactly post-filtered records retained in the snapshot.")
     unplaceable_records: int = Field(ge=0)
+    ambiguous_records: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Retained records whose repeated local timestamp has valid UTC interpretations on both sides of an exact "
+            "range boundary. Their membership is unknowable, so complete is false; evidence remains pageable."
+        ),
+    )
     invalid_records: int = Field(ge=0)
     time_field: Literal["incident_time"] = "incident_time"
     manager_timezone: str
@@ -407,6 +443,13 @@ class _FieldsModel(_StrictModel):
 
 class IncidentInvestigationRequest(_FieldsModel):
     query: IncidentQueryRequest
+    prepared_query: IncidentQueryPlan | None = Field(
+        default=None,
+        description=(
+            "Optional complete prepare_incident_query result. Reuses its exact effective window instead of resolving "
+            "relative or calendar input against a new clock reading; ICUHUB recompiles and compares every plan field."
+        ),
+    )
     expected_query_hash: QueryHash | None = Field(
         default=None, description="Optional prepare-result drift check; this is not an approval token."
     )
@@ -443,6 +486,13 @@ class IncidentPageResult(_StrictModel):
 
 class IncidentSummaryRequest(_StrictModel):
     query: IncidentQueryRequest
+    prepared_query: IncidentQueryPlan | None = Field(
+        default=None,
+        description=(
+            "Optional complete prepare_incident_query result used to reuse and server-verify the prepared effective "
+            "window instead of resolving the query against a new clock reading."
+        ),
+    )
     expected_query_hash: QueryHash | None = None
     group_by: list[IncidentGroupBy] = Field(
         default_factory=lambda: ["severity", "status", "action"], min_length=1, max_length=14

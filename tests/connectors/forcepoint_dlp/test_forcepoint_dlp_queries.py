@@ -241,6 +241,100 @@ def test_prepare_performs_no_vendor_incident_request() -> None:
     assert calls == 0
 
 
+def test_relative_prepare_investigate_reuses_verified_effective_window() -> None:
+    connector = make_forcepoint(
+        {
+            INCIDENTS: {
+                "json": {
+                    "incidents": [_incident(1, "08/11/2026 23:30:00", severity="HIGH")],
+                    "total_count": 1,
+                    "total_returned": 1,
+                }
+            }
+        }
+    )
+    snapshots = _MemorySnapshots()
+    connector.ctx.snapshots = snapshots
+    moments = iter(
+        [
+            datetime(2026, 11, 9, 0, 0, tzinfo=UTC),
+            datetime(2026, 11, 9, 1, 0, tzinfo=UTC),
+            datetime(2026, 11, 9, 2, 0, tzinfo=UTC),
+            datetime(2026, 11, 9, 3, 0, tzinfo=UTC),
+        ]
+    )
+    connector.ctx.clock = lambda: next(moments, datetime(2026, 11, 9, 3, 0, tzinfo=UTC))
+    query = _query({"kind": "relative", "amount": 24, "unit": "hours"})
+    prepared = asyncio.run(connector.prepare_incident_query(query))
+    request = IncidentInvestigationRequest.model_validate(
+        {
+            "query": query.model_dump(mode="json"),
+            "prepared_query": prepared.model_dump(mode="json"),
+            "expected_query_hash": prepared.query_hash,
+            "limit": 1,
+        }
+    )
+
+    investigated = asyncio.run(connector.investigate_incidents(request))
+    assert investigated.query_plan.model_dump(mode="json") == prepared.model_dump(mode="json")
+    assert investigated.coverage.complete is True
+    assert investigated.incidents[0]["id"] == 1
+
+    summarized = asyncio.run(
+        connector.summarize_incidents(
+            IncidentSummaryRequest(
+                query=query,
+                prepared_query=prepared,
+                expected_query_hash=prepared.query_hash,
+                group_by=["severity"],
+            )
+        )
+    )
+    assert summarized.query_plan.model_dump(mode="json") == prepared.model_dump(mode="json")
+    assert summarized.total == 1
+    assert summarized.groups["severity"].buckets[0].label == "HIGH"
+
+
+def test_prepared_plan_drift_and_tampering_fail_before_vendor() -> None:
+    calls = 0
+
+    def incidents(_request: Any) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return {"json": {"incidents": []}}
+
+    connector = make_forcepoint({INCIDENTS: incidents})
+    connector.ctx.snapshots = _MemorySnapshots()
+    query = _query({"kind": "relative", "amount": 24, "unit": "hours"})
+    prepared = asyncio.run(connector.prepare_incident_query(query))
+    connector.ctx.clock = lambda: datetime(2026, 11, 10, tzinfo=UTC)
+
+    without_prepared = IncidentInvestigationRequest(query=query, expected_query_hash=prepared.query_hash)
+    with pytest.raises(ConfigError, match="expected_query_hash"):
+        asyncio.run(connector.investigate_incidents(without_prepared))
+
+    tampered = prepared.model_copy(update={"effective_end": prepared.effective_end + timedelta(hours=1)})
+    with pytest.raises(ConfigError, match="prepared_query"):
+        asyncio.run(
+            connector.investigate_incidents(IncidentInvestigationRequest(query=query, prepared_query=tampered))
+        )
+
+    tampered_hash = prepared.model_copy(update={"query_hash": "0" * 64})
+    with pytest.raises(ConfigError, match="prepared_query"):
+        asyncio.run(
+            connector.investigate_incidents(IncidentInvestigationRequest(query=query, prepared_query=tampered_hash))
+        )
+
+    changed_query = _query({"kind": "relative", "amount": 12, "unit": "hours"})
+    with pytest.raises(ConfigError, match="prepared_query"):
+        asyncio.run(
+            connector.investigate_incidents(
+                IncidentInvestigationRequest(query=changed_query, prepared_query=prepared)
+            )
+        )
+    assert calls == 0
+
+
 @pytest.mark.parametrize("inclusive", [True, False])
 def test_exact_boundary_postfilter_tolerates_vendor_inclusivity(inclusive: bool) -> None:
     rows = [
@@ -276,7 +370,7 @@ def test_dst_repeated_and_nonexistent_manager_times_are_explicit() -> None:
     repeated = _plan(
         {
             "kind": "datetime_range",
-            "start": "2026-11-01T06:00:00Z",
+            "start": "2026-11-01T05:00:00Z",
             "end": "2026-11-01T07:00:00Z",
         },
         timezone="America/New_York",
@@ -310,6 +404,103 @@ def test_dst_repeated_and_nonexistent_manager_times_are_explicit() -> None:
     )
     assert gap.coverage.complete is False
     assert gap.coverage.reason == "unplaceable_records"
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2026-11-01T05:00:00Z", "2026-11-01T06:00:00Z"),
+        ("2026-11-01T06:00:00Z", "2026-11-01T07:00:00Z"),
+    ],
+)
+def test_dst_fold_boundary_membership_fails_closed_with_evidence(start: str, end: str) -> None:
+    plan = _plan(
+        {"kind": "datetime_range", "start": start, "end": end},
+        timezone="America/New_York",
+    )
+    collected = asyncio.run(
+        collect_incidents(
+            _Vendor(lambda *_: [_incident(1, "01/11/2026 01:30:00")]),
+            plan,
+            max_vendor_calls=2,
+            max_records=10,
+        )
+    )
+    assert [row.id for row in collected.incidents] == [1]
+    assert collected.coverage.complete is False
+    assert collected.coverage.reason == "ambiguous_time_range_membership"
+    assert collected.coverage.ambiguous_records == 1
+    assert collected.coverage.records == 1
+
+    calendar_fold = _plan(
+        {"kind": "date", "date": "2026-11-01"},
+        timezone="America/New_York",
+    )
+    complete = asyncio.run(
+        collect_incidents(
+            _Vendor(lambda *_: [_incident(1, "01/11/2026 01:30:00")]),
+            calendar_fold,
+            max_vendor_calls=2,
+            max_records=10,
+        )
+    )
+    assert complete.coverage.complete is True
+    assert complete.coverage.ambiguous_records == 0
+    assert [row.id for row in complete.incidents] == [1]
+
+
+def test_ambiguous_fold_snapshot_pages_and_summary_fail_closed() -> None:
+    connector = make_forcepoint(
+        {
+            INCIDENTS: {
+                "json": {
+                    "incidents": [_incident(1, "01/11/2026 01:30:00", severity="HIGH")],
+                    "total_count": 1,
+                    "total_returned": 1,
+                }
+            }
+        },
+        config_overrides={"manager_timezone": "America/New_York"},
+    )
+    snapshots = _MemorySnapshots()
+    connector.ctx.snapshots = snapshots
+    query = _query(
+        {
+            "kind": "datetime_range",
+            "start": "2026-11-01T05:00:00Z",
+            "end": "2026-11-01T06:00:00Z",
+        }
+    )
+    prepared = asyncio.run(connector.prepare_incident_query(query))
+    investigated = asyncio.run(
+        connector.investigate_incidents(
+            IncidentInvestigationRequest(
+                query=query,
+                prepared_query=prepared,
+                expected_query_hash=prepared.query_hash,
+            )
+        )
+    )
+    assert investigated.coverage.complete is False
+    assert investigated.coverage.ambiguous_records == 1
+    assert investigated.incidents[0]["id"] == 1
+    page = asyncio.run(
+        connector.read_incident_page(IncidentPageRequest(snapshot_id=investigated.snapshot_id, offset=0, limit=1))
+    )
+    assert page.incidents[0]["id"] == 1
+    assert page.coverage.reason == "ambiguous_time_range_membership"
+
+    with pytest.raises(BudgetExhausted, match="ambiguous_time_range_membership"):
+        asyncio.run(
+            connector.summarize_incidents(
+                IncidentSummaryRequest(
+                    query=query,
+                    prepared_query=prepared,
+                    expected_query_hash=prepared.query_hash,
+                )
+            )
+        )
+    assert snapshots.creates == 1
 
 
 def test_adaptive_split_deduplicates_and_stably_orders_records() -> None:
