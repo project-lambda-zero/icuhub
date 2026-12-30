@@ -382,12 +382,15 @@ class ForcepointDlp(Connector):
             )
         return _validate_incident_counts(parsed)
 
-    def _prepare_query(self, query: IncidentQueryRequest) -> IncidentQueryPlan:
+    def _prepare_query(
+        self, query: IncidentQueryRequest, prepared: IncidentQueryPlan | None = None
+    ) -> IncidentQueryPlan:
         return compile_incident_query(
             query,
             self._config(),
             now=self.ctx.clock(),
             connector_version=self.version,
+            prepared=prepared,
         )
 
     def _snapshot_store(self) -> OperationSnapshotStore:
@@ -401,8 +404,9 @@ class ForcepointDlp(Connector):
         expected_query_hash: str | None,
         *,
         require_complete: bool,
+        prepared_query: IncidentQueryPlan | None = None,
     ) -> tuple[IncidentQueryPlan, CollectedIncidents, OperationSnapshotMetadata]:
-        plan = self._prepare_query(query)
+        plan = self._prepare_query(query, prepared_query)
         validate_expected_query_hash(plan, expected_query_hash)
         config = self._config()
         collected = await collect_incidents(
@@ -483,9 +487,11 @@ class ForcepointDlp(Connector):
 
         Calendar presets and dates use the server clock and selected IANA timezone, defaulting
         to manager_timezone. Relative durations end at the server clock. Exact datetime ranges
-        require offsets and are half-open. The returned query_hash detects later drift; it is
-        not approval. Adaptive slicing, snapshots, and exact post-filtering are ICUHUB-derived,
-        not Forcepoint pagination or semantic search features.
+        require offsets and are half-open. Pass this complete result as prepared_query to
+        investigate_incidents or summarize_incidents to reuse the effective window without a
+        second clock resolution. Execution recompiles and compares the complete typed plan;
+        query_hash detects drift and is not approval. Adaptive slicing, snapshots, and exact
+        post-filtering are ICUHUB-derived, not Forcepoint pagination or semantic search features.
         """
         return self._prepare_query(args)
 
@@ -527,6 +533,47 @@ class ForcepointDlp(Connector):
                     "limit": 50,
                 },
             ),
+            OperationExample(
+                intent="Reuse a prepared relative effective window without resolving a second server-clock value.",
+                arguments={
+                    "query": {
+                        "incident_type": "INCIDENTS",
+                        "window": {"kind": "relative", "amount": 24, "unit": "hours"},
+                    },
+                    "prepared_query": {
+                        "kind": "icuhub.forcepoint.incident_query_plan.v1",
+                        "normalized_request": {
+                            "incident_type": "INCIDENTS",
+                            "window": {"kind": "relative", "amount": 24, "unit": "hours"},
+                        },
+                        "effective_start": "2026-11-08T00:00:00Z",
+                        "effective_end": "2026-11-09T00:00:00Z",
+                        "timezone": "UTC",
+                        "manager_timezone": "UTC",
+                        "vendor_window": {
+                            "from_date": "07/11/2026 23:59:59",
+                            "to_date": "09/11/2026 00:00:00",
+                        },
+                        "initial_args": {
+                            "type": "INCIDENTS",
+                            "sort_by": "INSERT_DATE",
+                            "from_date": "07/11/2026 23:59:59",
+                            "to_date": "09/11/2026 00:00:00",
+                            "remove_ignored_incidents": False,
+                        },
+                        "query_hash": "3e729a8de5e192bf53db0e4f3c12203fc32de8be994fd46092c588ccec0951eb",
+                        "supported": True,
+                        "diagnostics": [
+                            "ICUHUB derives time resolution, adaptive slicing, exact post-filtering, de-duplication, and snapshots.",
+                            "Forcepoint get_incidents has no vendor continuation argument; complete coverage requires adaptive collection.",
+                            "Vendor boundary inclusivity is tolerated by one-second lower widening and exact post-filtering, not assumed.",
+                        ],
+                        "derived_by": "icuhub",
+                    },
+                    "expected_query_hash": "3e729a8de5e192bf53db0e4f3c12203fc32de8be994fd46092c588ccec0951eb",
+                    "limit": 50,
+                },
+            ),
         ),
     )
     async def investigate_incidents(self, args: IncidentInvestigationRequest) -> IncidentInvestigationResult:
@@ -534,11 +581,16 @@ class ForcepointDlp(Connector):
 
         Truncated vendor responses split into bounded time slices. Results are post-filtered
         to exact aware boundaries, de-duplicated, and stably ordered. Incomplete coverage is
-        explicit; no first 10,000-row sample is presented as complete. Subsequent pages use
+        explicit; no first 10,000-row sample is presented as complete. A repeated local time
+        whose UTC interpretations straddle an exact boundary remains pageable but sets
+        ambiguous_time_range_membership and incomplete coverage. Subsequent pages use
         read_incident_page under the same owner, tenant, grant, and connection binding.
         """
         plan, collected, metadata = await self._collect_snapshot(
-            args.query, args.expected_query_hash, require_complete=False
+            args.query,
+            args.expected_query_hash,
+            require_complete=False,
+            prepared_query=args.prepared_query,
         )
         incidents, page = project_page(collected.incidents, offset=0, limit=args.limit, fields=args.fields)
         return IncidentInvestigationResult(
@@ -600,11 +652,17 @@ class ForcepointDlp(Connector):
         """Aggregate only a complete de-duplicated snapshot; fail closed on partial coverage.
 
         Groups are deterministic ICUHUB computations, with unknown buckets, stable tie order,
-        and an other_count beyond top. This is not a Forcepoint aggregation endpoint and does
-        not extrapolate from capped samples or claim semantic incident relevance.
+        and an other_count beyond top. A prepared_query is server-recompiled and compared before
+        collection, so relative windows do not drift between prepare and summary. Ambiguous
+        DST-fold boundary membership blocks aggregation while leaving investigation evidence
+        pageable. This is not a Forcepoint aggregation endpoint and does not extrapolate from
+        capped samples or claim semantic incident relevance.
         """
         plan, collected, metadata = await self._collect_snapshot(
-            args.query, args.expected_query_hash, require_complete=True
+            args.query,
+            args.expected_query_hash,
+            require_complete=True,
+            prepared_query=args.prepared_query,
         )
         return IncidentSummaryResult(
             query_plan=plan,

@@ -6,6 +6,13 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.10] - 2026-12-30 -- Incident query integrity
+
+### Fixed
+
+- Forcepoint DLP relative and calendar investigations and summaries can reuse a complete typed `prepared_query` result. ICUHUB server-recompiles and compares the normalized request, exact effective window, vendor arguments, connection configuration, connector contract, and query hash before vendor I/O, preventing clock drift and rejecting inconsistent plans while retaining query-only requests.
+- Exact incident ranges now report `ambiguous_time_range_membership` and incomplete coverage when a repeated manager-local timestamp has valid UTC interpretations on both sides of a range boundary. The affected evidence remains available in encrypted snapshot pages, summaries fail closed, and calendar or exact ranges containing the entire fold remain complete.
+
 ## [0.0.9] - 2026-12-30 -- Forcepoint DLP incident investigation
 
 ### Added

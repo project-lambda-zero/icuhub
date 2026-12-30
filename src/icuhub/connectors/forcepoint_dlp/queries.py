@@ -88,6 +88,14 @@ def _canonical(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+def _canonical_plan(plan: IncidentQueryPlan) -> bytes:
+    """Compare all semantic fields, independent of which optional defaults clients explicitly sent."""
+    payload = plan.model_dump(mode="json", exclude={"normalized_request", "initial_args"})
+    payload["normalized_request"] = plan.normalized_request.model_dump(mode="json")
+    payload["initial_args"] = plan.initial_args.model_dump(mode="json")
+    return _canonical(payload)
+
+
 def _day(value: date, timezone: ZoneInfo) -> datetime:
     return datetime.combine(value, time.min, tzinfo=timezone)
 
@@ -140,10 +148,20 @@ def prepare_incident_query(
     *,
     now: datetime,
     connector_version: str,
+    prepared: IncidentQueryPlan | None = None,
 ) -> IncidentQueryPlan:
-    """Resolve typed input and validate the initial vendor request without vendor I/O."""
+    """Resolve typed input or verify a reusable prepared plan without vendor I/O."""
     manager_timezone = ZoneInfo(config.manager_timezone)
-    resolved = _resolve_window(request, config, now)
+    if prepared is None:
+        resolved = _resolve_window(request, config, now)
+    elif prepared.effective_start is None:
+        resolved = None
+    else:
+        resolved = (
+            prepared.effective_start,
+            prepared.effective_end,
+            ZoneInfo(prepared.timezone),
+        )
     if resolved is None:
         initial_args = GetIncidentsArgs(type=request.incident_type, ids=request.ids)
         effective_start = effective_end = None
@@ -178,7 +196,7 @@ def prepare_incident_query(
     ]
     if resolved is None:
         diagnostics = ["ID lookup is passed directly to vendor-shaped get_incidents without adaptive time collection."]
-    return IncidentQueryPlan(
+    plan = IncidentQueryPlan(
         normalized_request=request,
         effective_start=effective_start,
         effective_end=effective_end,
@@ -189,6 +207,14 @@ def prepare_incident_query(
         query_hash=hashlib.sha256(_canonical(hash_payload)).hexdigest(),
         diagnostics=diagnostics,
     )
+    if prepared is not None:
+        if _canonical_plan(plan) != _canonical_plan(prepared):
+            raise ConfigError(
+                "prepared_query does not match the query, prepared effective window, connector contract, "
+                "or connection configuration"
+            )
+        return prepared
+    return plan
 
 
 def validate_expected_query_hash(plan: IncidentQueryPlan, expected: str | None) -> None:
@@ -235,6 +261,7 @@ def _coverage_reason(
     unsplittable: bool,
     invalid_records: int,
     unplaceable_records: int,
+    ambiguous_records: int,
 ) -> str | None:
     if cap_exhausted:
         return "query_cap_exhausted"
@@ -244,6 +271,8 @@ def _coverage_reason(
         return "invalid_contract"
     if unplaceable_records:
         return "unplaceable_records"
+    if ambiguous_records:
+        return "ambiguous_time_range_membership"
     return None
 
 
@@ -323,6 +352,7 @@ async def collect_incidents(
     pending = deque([(start, end)])
     records: dict[tuple[str, str, int | None], tuple[datetime, str, ForcepointIncident]] = {}
     unplaceable_keys: set[tuple[str, str, int | None]] = set()
+    ambiguous_keys: set[tuple[str, str, int | None]] = set()
     vendor_calls = vendor_returned = invalid_records = 0
     cap_exhausted = unsplittable = False
 
@@ -360,9 +390,14 @@ async def collect_incidents(
             if not candidates:
                 unplaceable_keys.add(key)
                 continue
-            if not members:
+            if not members or key in unplaceable_keys:
                 continue
-            if key in records or key in unplaceable_keys:
+            if len(members) != len(candidates):
+                # The vendor's local timestamp cannot prove whether this record belongs to
+                # an exact range that includes only one side of the repeated wall-clock hour.
+                # Retain it as pageable evidence, but never claim complete exact coverage.
+                ambiguous_keys.add(key)
+            if key in records:
                 continue
             if len(records) >= max_records:
                 cap_exhausted = True
@@ -377,11 +412,13 @@ async def collect_incidents(
     )
     incidents = [entry[2] for _, entry in ordered]
     unplaceable_records = len(unplaceable_keys)
+    ambiguous_records = len(ambiguous_keys)
     reason = _coverage_reason(
         cap_exhausted=cap_exhausted,
         unsplittable=unsplittable,
         invalid_records=invalid_records,
         unplaceable_records=unplaceable_records,
+        ambiguous_records=ambiguous_records,
     )
     coverage = IncidentCoverage(
         complete=reason is None,
@@ -390,6 +427,7 @@ async def collect_incidents(
         vendor_returned=vendor_returned,
         records=len(incidents),
         unplaceable_records=unplaceable_records,
+        ambiguous_records=ambiguous_records,
         invalid_records=invalid_records,
         manager_timezone=plan.manager_timezone,
     )
